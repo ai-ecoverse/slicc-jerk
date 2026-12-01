@@ -68,12 +68,15 @@ fn native(command: &str, check: bool, _force: bool, env: &Env, io: &mut Io<'_>) 
         );
         return Exit::Unsupported;
     }
-    let setup = Setup::new(
-        env,
-        PathBuf::new(),
-        Some("jerk.wasm".to_string()),
-        "the kernel".to_string(),
-    );
+    let setup = Setup {
+        token: None,
+        ..Setup::new(
+            env,
+            PathBuf::new(),
+            Some("jerk.wasm".to_string()),
+            "the kernel".to_string(),
+        )
+    };
     let result = match latest(&setup) {
         Ok(release) => {
             let _ = io
@@ -264,6 +267,16 @@ pub(crate) fn plan(current: &str, latest: &str, check: bool, force: bool) -> Pla
     Plan::Replace
 }
 
+pub(crate) fn page_tag(body: &[u8], web: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(body);
+    let marker = r#"<meta property="og:url" content=""#;
+    let at = text.find(marker)? + marker.len();
+    let value = &text[at..at + text[at..].find('"')?];
+    let path = value.strip_prefix(web).unwrap_or(value);
+    let tag = path.strip_prefix(&format!("/{REPO}{TAG_PATH}"))?;
+    is_release_version(tag).then(|| tag.to_string())
+}
+
 pub(crate) fn asset_name(os: &str, arch: &str) -> Option<String> {
     let os = match os {
         "macos" => "darwin",
@@ -325,63 +338,51 @@ const CARGO_ADVICE: &str = "jerk was installed with cargo; update it with `cargo
 const SLICC_ADVICE: &str =
     "jerk was installed by the slicc CLI; update it with `slicc install jerk`";
 const APP_ADVICE: &str = "jerk runs inside an app bundle; the app updates it";
-const PACKAGE: &str = "@ai-ecoverse/slicc-jerk";
-const SUDO_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+const SYSTEM_PNPM: &str = "/usr/local/share/pnpm/global/";
+const SYSTEM_UPDATE: &str = "update jerk with `sudo env PATH=/usr/local/share/pnpm/bin:/usr/local/bin:/usr/bin:/bin pnpm add -g @ai-ecoverse/slicc-jerk@latest`";
+const USER_UPDATE: &str = "update jerk with `pnpm add -g @ai-ecoverse/slicc-jerk@latest`";
+const UNKNOWN_UPDATE: &str = "update @ai-ecoverse/slicc-jerk the way this jerk was installed";
 
 pub(crate) fn here(env: &Env) -> String {
     let exe = std::fs::read_link("/proc/self/exe").unwrap_or_default();
-    kernel_advice(&exe, env.var("HOME"))
+    kernel_advice(&exe, env.var("HOME")).to_string()
 }
 
-pub(crate) fn kernel_advice(exe: &Path, home: Option<&str>) -> String {
-    let text = exe.to_string_lossy();
-    if !text.contains(&format!("/node_modules/{PACKAGE}/")) {
-        let what = if text.is_empty() {
-            "jerk".to_string()
-        } else {
-            text.into_owned()
-        };
-        return format!("reinstall {PACKAGE}@latest the way {what} was installed");
-    }
-    let root = Path::new(&text[..text.find("/node_modules/").unwrap_or(0)]);
-    if root.as_os_str().is_empty() {
-        return "seven updates jerk".to_string();
-    }
-    let sudo = |dir: &Path, command: String| {
-        let bin = dir.join("bin").display().to_string();
-        match home {
-            Some(home) if !home.is_empty() && dir.starts_with(home) => command,
-            _ if SUDO_PATH.split(':').any(|path| path == bin) => {
-                format!("sudo env PATH={SUDO_PATH} {command}")
-            }
-            _ => format!("sudo env PATH={bin}:{SUDO_PATH} {command}"),
-        }
+pub(crate) fn kernel_advice(exe: &Path, home: Option<&str>) -> &'static str {
+    let Some(text) = exe.to_str() else {
+        return UNKNOWN_UPDATE;
     };
-    let global = root
-        .ancestors()
-        .skip(1)
-        .take(2)
-        .find(|dir| dir.file_name().is_some_and(|name| name == "global"))
-        .and_then(Path::parent);
-    if let Some(pnpm) = global {
-        let command = sudo(pnpm, format!("pnpm add -g {PACKAGE}@latest"));
-        return format!("update jerk with `{command}`");
+    if pnpm_global(text.strip_prefix(SYSTEM_PNPM)) {
+        return SYSTEM_UPDATE;
     }
-    if let Some(prefix) = root
-        .file_name()
-        .filter(|name| *name == "lib")
-        .and(root.parent())
+    let user = home
+        .map(|home| home.trim_end_matches('/'))
+        .filter(|home| home.starts_with('/') && home.len() > 1)
+        .map(|home| format!("{home}/.local/share/pnpm/global/"));
+    if user.is_some_and(|prefix| pnpm_global(text.strip_prefix(&prefix))) {
+        return USER_UPDATE;
+    }
+    UNKNOWN_UPDATE
+}
+
+fn pnpm_global(rest: Option<&str>) -> bool {
+    let Some(rest) = rest else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
     {
-        let command = sudo(
-            prefix,
-            format!(
-                "npm install -g --prefix {} {PACKAGE}@latest",
-                prefix.display()
-            ),
-        );
-        return format!("update jerk with `{command}`");
+        return false;
     }
-    format!("update {PACKAGE} in the project at {}", root.display())
+    match parts.as_slice() {
+        [_, _, "node_modules", "@ai-ecoverse", "slicc-jerk", _, ..] => true,
+        [_, _, "node_modules", ".pnpm", store, "node_modules", "@ai-ecoverse", "slicc-jerk", _, ..] => {
+            store.starts_with("@ai-ecoverse+slicc-jerk@")
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn managed_by(setup: &Setup) -> Option<&'static str> {
@@ -607,7 +608,7 @@ mod native {
                     current = follow(&current, response.status, response.location)?
                 }
                 status @ (403 | 429) if to_api && response.rate_limited => {
-                    let hint = if setup.token.is_some() {
+                    let hint = if setup.token.is_some() || cfg!(target_os = "wasi") {
                         ""
                     } else {
                         "; set GH_TOKEN or GITHUB_TOKEN for a higher one"
@@ -652,20 +653,24 @@ mod native {
             MAX_JSON,
             Duration::from_secs(60),
         )?;
-        if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-            return Err(format!("HTTP {}", response.status));
-        }
-        let next = follow(&url, response.status, response.location)?;
-        let tag = next
-            .path()
-            .rfind(TAG_PATH)
-            .map(|at| &next.path()[at + TAG_PATH.len()..])
-            .ok_or_else(|| {
-                format!(
-                    "redirected to {}, not to a release tag",
-                    shown(next.as_str())
-                )
-            })?;
+        let tag = match response.status {
+            200 => page_tag(&response.body, web)
+                .ok_or_else(|| "the latest release page names no release tag".to_string())?,
+            301 | 302 | 303 | 307 | 308 => {
+                let next = follow(&url, response.status, response.location)?;
+                next.path()
+                    .rfind(TAG_PATH)
+                    .map(|at| next.path()[at + TAG_PATH.len()..].to_string())
+                    .ok_or_else(|| {
+                        format!(
+                            "redirected to {}, not to a release tag",
+                            shown(next.as_str())
+                        )
+                    })?
+            }
+            status => return Err(format!("HTTP {status}")),
+        };
+        let tag = tag.as_str();
         if !is_release_version(tag) {
             return Err("the latest release has an unexpected tag".to_string());
         }
