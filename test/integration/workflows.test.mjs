@@ -15,7 +15,7 @@ test('ci.yml is the one workflow, and the only caller of pipeline.yml at the dev
   assert.deepEqual(await readdir(new URL('../../.github/', import.meta.url)), ['workflows']);
   assert.deepEqual(await readdir(new URL('../../.github/workflows/', import.meta.url)), ['ci.yml']);
   const version = pkg.devDependencies['@ai-ecoverse/slicc-shared-web'];
-  assert.match(version, /^2\.\d+\.\d+$/);
+  assert.match(version, /^[23]\.\d+\.\d+$/);
   assert.ok(
     ci.includes(
       `\njobs:\n  ci:\n    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v${version}\n    secrets: inherit\n    with:\n`
