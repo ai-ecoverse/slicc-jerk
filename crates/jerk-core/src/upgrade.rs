@@ -58,16 +58,43 @@ pub fn run(command: &str, args: &[String], env: &Env, io: &mut Io<'_>) -> Exit {
 }
 
 #[cfg(target_os = "wasi")]
-fn native(command: &str, _check: bool, _force: bool, _env: &Env, io: &mut Io<'_>) -> Exit {
-    let _ = writeln!(
-        io.err,
-        "jerk {command}: not available in the kernel build; seven updates it"
+fn native(command: &str, check: bool, _force: bool, env: &Env, io: &mut Io<'_>) -> Exit {
+    notices(command, env, io);
+    let how = here(env);
+    if !check {
+        let _ = writeln!(
+            io.err,
+            "jerk {command}: not available in the kernel build; {how}"
+        );
+        return Exit::Unsupported;
+    }
+    let setup = Setup::new(
+        env,
+        PathBuf::new(),
+        Some("jerk.wasm".to_string()),
+        "the kernel".to_string(),
     );
-    Exit::Unsupported
+    let result = match latest(&setup) {
+        Ok(release) => {
+            let _ = io
+                .out
+                .write_all(report(&setup.version, &release.version, &how).as_bytes());
+            Ok(())
+        }
+        Err(Fail::Error(message)) => Err(Fail::Error(format!("{message}; {how}"))),
+        Err(refused) => Err(refused),
+    };
+    finish(command, result, io)
 }
 
 #[cfg(not(target_os = "wasi"))]
 fn native(command: &str, check: bool, force: bool, env: &Env, io: &mut Io<'_>) -> Exit {
+    notices(command, env, io);
+    let result = Setup::from_process(env).and_then(|setup| upgrade(&setup, check, force, io.out));
+    finish(command, result, io)
+}
+
+fn notices(command: &str, env: &Env, io: &mut Io<'_>) {
     if let Some(base) = env.var(API_ENV) {
         let _ = writeln!(
             io.err,
@@ -82,8 +109,6 @@ fn native(command: &str, check: bool, force: bool, env: &Env, io: &mut Io<'_>) -
             shown(base)
         );
     }
-    let result = Setup::from_process(env).and_then(|setup| upgrade(&setup, check, force, io.out));
-    finish(command, result, io)
 }
 
 pub(crate) fn finish(command: &str, result: Result<(), Fail>, io: &mut Io<'_>) -> Exit {
@@ -209,19 +234,25 @@ pub(crate) enum Plan {
     Replace,
 }
 
+pub(crate) fn report(current: &str, latest: &str, how: &str) -> String {
+    let dev = is_development(current);
+    let current = normalize(current);
+    if dev {
+        format!("latest release: {latest} (this is a development build, {current})\n")
+    } else if is_newer(latest, current) {
+        format!("jerk {latest} is available (you have {current}); {how}\n")
+    } else {
+        format!("jerk {current} is up to date\n")
+    }
+}
+
 pub(crate) fn plan(current: &str, latest: &str, check: bool, force: bool) -> Plan {
+    if check {
+        return Plan::Report(report(current, latest, "run `jerk upgrade`"));
+    }
     let dev = is_development(current);
     let current = normalize(current);
     let newer = is_newer(latest, current);
-    if check {
-        return Plan::Report(if dev {
-            format!("latest release: {latest} (this is a development build, {current})\n")
-        } else if newer {
-            format!("jerk {latest} is available (you have {current}); run `jerk upgrade`\n")
-        } else {
-            format!("jerk {current} is up to date\n")
-        });
-    }
     if dev && !force {
         return Plan::Refuse(format!(
             "refusing to replace a development build ({current}) with release {latest}; pass --force to replace it"
@@ -294,6 +325,64 @@ const CARGO_ADVICE: &str = "jerk was installed with cargo; update it with `cargo
 const SLICC_ADVICE: &str =
     "jerk was installed by the slicc CLI; update it with `slicc install jerk`";
 const APP_ADVICE: &str = "jerk runs inside an app bundle; the app updates it";
+const PACKAGE: &str = "@ai-ecoverse/slicc-jerk";
+const SUDO_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+pub(crate) fn here(env: &Env) -> String {
+    let exe = std::fs::read_link("/proc/self/exe").unwrap_or_default();
+    kernel_advice(&exe, env.var("HOME"))
+}
+
+pub(crate) fn kernel_advice(exe: &Path, home: Option<&str>) -> String {
+    let text = exe.to_string_lossy();
+    if !text.contains(&format!("/node_modules/{PACKAGE}/")) {
+        let what = if text.is_empty() {
+            "jerk".to_string()
+        } else {
+            text.into_owned()
+        };
+        return format!("reinstall {PACKAGE}@latest the way {what} was installed");
+    }
+    let root = Path::new(&text[..text.find("/node_modules/").unwrap_or(0)]);
+    if root.as_os_str().is_empty() {
+        return "seven updates jerk".to_string();
+    }
+    let sudo = |dir: &Path, command: String| {
+        let bin = dir.join("bin").display().to_string();
+        match home {
+            Some(home) if !home.is_empty() && dir.starts_with(home) => command,
+            _ if SUDO_PATH.split(':').any(|path| path == bin) => {
+                format!("sudo env PATH={SUDO_PATH} {command}")
+            }
+            _ => format!("sudo env PATH={bin}:{SUDO_PATH} {command}"),
+        }
+    };
+    let global = root
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "global"))
+        .and_then(Path::parent);
+    if let Some(pnpm) = global {
+        let command = sudo(pnpm, format!("pnpm add -g {PACKAGE}@latest"));
+        return format!("update jerk with `{command}`");
+    }
+    if let Some(prefix) = root
+        .file_name()
+        .filter(|name| *name == "lib")
+        .and(root.parent())
+    {
+        let command = sudo(
+            prefix,
+            format!(
+                "npm install -g --prefix {} {PACKAGE}@latest",
+                prefix.display()
+            ),
+        );
+        return format!("update jerk with `{command}`");
+    }
+    format!("update {PACKAGE} in the project at {}", root.display())
+}
 
 pub(crate) fn managed_by(setup: &Setup) -> Option<&'static str> {
     let parts: Vec<String> = setup
@@ -390,24 +479,41 @@ pub fn remove_parked() {
     }
 }
 
-#[cfg(not(target_os = "wasi"))]
 pub(crate) use native::*;
 
-#[cfg(not(target_os = "wasi"))]
 mod native {
     use super::*;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    #[cfg(not(target_os = "wasi"))]
+    use crate::oauth::http_client::fetch;
+    #[cfg(target_os = "wasi")]
+    use crate::oauth::kernel_http::fetch;
+
     impl Setup {
         pub(crate) fn from_process(env: &Env) -> Result<Setup, Fail> {
             let exe = std::env::current_exe()
                 .map_err(|err| Fail::Error(format!("locating this binary: {err}")))?;
-            Ok(Setup {
-                exe: real(exe),
+            Ok(Setup::new(
+                env,
+                real(exe),
+                asset_name(std::env::consts::OS, std::env::consts::ARCH),
+                format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            ))
+        }
+
+        pub(crate) fn new(
+            env: &Env,
+            exe: PathBuf,
+            asset: Option<String>,
+            platform: String,
+        ) -> Setup {
+            Setup {
+                exe,
                 version: crate::version().to_string(),
-                asset: asset_name(std::env::consts::OS, std::env::consts::ARCH),
-                platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+                asset,
+                platform,
                 api: env
                     .var(API_ENV)
                     .unwrap_or(DEFAULT_API)
@@ -427,7 +533,7 @@ mod native {
                 cargo_bins: cargo_bins(env),
                 slicc_bins: slicc_bins(env),
                 npm_launcher: env.var("JERK_LAUNCHER") == Some("npm"),
-            })
+            }
         }
     }
 
@@ -494,8 +600,7 @@ mod native {
             if let (true, Some(bearer)) = (to_api, bearer.as_deref()) {
                 headers.push(("Authorization", bearer));
             }
-            let response =
-                crate::oauth::http_client::fetch(current.as_str(), &headers, cap, total)?;
+            let response = fetch(current.as_str(), &headers, cap, total)?;
             match response.status {
                 200 => return Ok(response.body),
                 301 | 302 | 303 | 307 | 308 => {
@@ -541,7 +646,7 @@ mod native {
         let releases = format!("{web}/{REPO}/releases");
         let url = allowed_url(&format!("{releases}/latest"))?;
         let agent = format!("jerk/{}", normalize(&setup.version));
-        let response = crate::oauth::http_client::fetch(
+        let response = fetch(
             url.as_str(),
             &[("User-Agent", agent.as_str())],
             MAX_JSON,

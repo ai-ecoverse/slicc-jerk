@@ -57,11 +57,11 @@ test('the kernel build keeps the exit codes', {
   assert.equal(runWasm(['--nope']).code, 2);
   assert.equal(runWasm(['intercept']).code, 2);
   for (const command of ['upgrade', 'update']) {
-    const res = runWasm([command, '--check']);
+    const res = runWasm([command]);
     assert.equal(res.code, 5);
     assert.equal(
       res.text,
-      `jerk ${command}: not available in the kernel build; seven updates it\n`
+      `jerk ${command}: not available in the kernel build; reinstall @ai-ecoverse/slicc-jerk@latest the way jerk was installed\n`
     );
   }
   assert.equal(runWasm(['github', 'get']).code, 3);

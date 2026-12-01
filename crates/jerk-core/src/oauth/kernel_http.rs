@@ -69,3 +69,47 @@ pub fn request(
         body,
     })
 }
+
+pub struct Fetched {
+    pub status: u16,
+    pub location: Option<String>,
+    pub rate_limited: bool,
+    pub body: Vec<u8>,
+}
+
+pub fn fetch(
+    url: &str,
+    headers: &[(&str, &str)],
+    cap: u64,
+    timeout: Duration,
+) -> Result<Fetched, String> {
+    let agent = wasix_net::http::Agent::builder()
+        .redirects(0)
+        .timeout(timeout)
+        .build();
+    let mut request = agent.get(url);
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let response = request
+        .call()
+        .map_err(|e| format!("HTTP request failed: {e}"))?;
+    let status = response.status();
+    let location = response.header("location").map(String::from);
+    let rate_limited = response.header("x-ratelimit-remaining") == Some("0");
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take(cap + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("cannot read response: {e}"))?;
+    if body.len() as u64 > cap {
+        return Err(format!("cannot read response: more than {cap} bytes"));
+    }
+    Ok(Fetched {
+        status,
+        location,
+        rate_limited,
+        body,
+    })
+}
