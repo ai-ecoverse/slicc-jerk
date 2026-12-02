@@ -68,10 +68,14 @@ fn native(command: &str, check: bool, _force: bool, env: &Env, io: &mut Io<'_>) 
         return Exit::Unsupported;
     }
     if let Some(base) = env.var(API_ENV) {
+        let origin = url::Url::parse(base)
+            .ok()
+            .filter(url::Url::has_host)
+            .map(|parsed| parsed.origin().ascii_serialization())
+            .unwrap_or_else(|| "an unparseable URL".to_string());
         let _ = writeln!(
             io.err,
-            "jerk {command}: {API_ENV} overrides the GitHub API with {}",
-            shown(base)
+            "jerk {command}: {API_ENV} overrides the GitHub API with {origin}"
         );
     }
     let api = env

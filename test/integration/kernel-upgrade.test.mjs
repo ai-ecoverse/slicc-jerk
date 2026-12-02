@@ -418,6 +418,104 @@ test('kernel jerk upgrade gives sudo only for the exact pnpm global layout', {
   }
 });
 
+test('kernel jerk upgrade --check prints only the origin of the API override', {
+  skip,
+}, async () => {
+  const { kernel, requests } = await seven(pnpmGlobal, {
+    answer: () => reply(503, [], 'unavailable'),
+  });
+  try {
+    const base = 'https://mirror.example.test:8443/sekret-path?token=sekret-query#sekret-fragment';
+    const res = await kernel.run(['jerk', 'upgrade', '--check'], {
+      env: { SLICC_UPDATE_API_BASE: base },
+    });
+    assert.equal(res.status, 1);
+    assert.doesNotMatch(res.stderr, /sekret/);
+    assert.equal(
+      res.stderr,
+      `jerk upgrade: SLICC_UPDATE_API_BASE overrides the GitHub API with https://mirror.example.test:8443\njerk upgrade: asking GitHub for the latest release: HTTP 503; ${pnpmUpdate}\n`
+    );
+    assert.equal(requests.length, 1);
+  } finally {
+    kernel.terminate();
+  }
+});
+
+test('kernel jerk upgrade gives plain pnpm advice only for a valid HOME', { skip }, async () => {
+  const user = 'update jerk with `pnpm add -g @ai-ecoverse/slicc-jerk@latest`';
+  const install = (home) => `${home}/.local/share/pnpm/global/v11/3f2a-19bc4d5e6f7/${scoped}`;
+  const cases = [
+    ['/home/u', install('/home/u'), user],
+    ['/home/u/', install('/home/u'), neutral],
+    ['/home/a b', install('/home/a b'), neutral],
+    ['/home/v', install('/home/u'), neutral],
+  ];
+  for (const [home, pkg, advice] of cases) {
+    const { kernel } = await seven(pkg);
+    try {
+      const res = await kernel.run([`${pkg}/bin/jerk.wasm`, 'upgrade'], { env: { HOME: home } });
+      assert.equal(res.status, 5, `${home}: ${res.stderr}`);
+      assert.equal(
+        res.stderr,
+        `jerk upgrade: not available in the kernel build; ${advice}\n`,
+        home
+      );
+    } finally {
+      kernel.terminate();
+    }
+  }
+});
+
+async function rawCheck(text) {
+  const uplink = rawProxy(async (server) => {
+    raw(server, text);
+    server.end();
+  });
+  const { kernel } = await seven(pnpmGlobal, { uplink });
+  try {
+    return await kernel.run(['jerk', 'upgrade', '--check'], viaRaw);
+  } finally {
+    kernel.terminate();
+  }
+}
+
+test('kernel jerk upgrade refuses Transfer-Encoding', { skip }, async () => {
+  const n = mirrorRelease.length.toString(16);
+  const res = await rawCheck(
+    `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${n}\r\n${mirrorRelease}\r\n0\r\n\r\n`
+  );
+  assert.equal(res.status, 1, res.stdout);
+  assert.equal(res.stderr, mirrored('malformed HTTP response'));
+});
+
+test('kernel jerk upgrade caps the body at 4 MiB', { skip, timeout: 120000 }, async () => {
+  const cap = 4 << 20;
+  const fits = mirrorRelease.padEnd(cap, ' ');
+  const ok = await rawCheck(`HTTP/1.1 200 OK\r\n\r\n${fits}`);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout, available('9.9.9'));
+  const over = await rawCheck(`HTTP/1.1 200 OK\r\n\r\n${fits} `);
+  assert.equal(over.status, 1, over.stdout);
+  assert.equal(over.stderr, mirrored(`the response is over ${cap} bytes`));
+  const declared = await rawCheck(`HTTP/1.1 200 OK\r\nContent-Length: ${cap + 1}\r\n\r\n${fits} `);
+  assert.equal(declared.status, 1, declared.stdout);
+  assert.equal(declared.stderr, mirrored(`the response is over ${cap} bytes`));
+});
+
+test('kernel jerk upgrade takes a Content-Length of at most 19 digits', { skip }, async () => {
+  const n = String(mirrorRelease.length);
+  const ok = await rawCheck(
+    `HTTP/1.1 200 OK\r\nContent-Length: ${n.padStart(19, '0')}\r\n\r\n${mirrorRelease}`
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout, available('9.9.9'));
+  const long = await rawCheck(
+    `HTTP/1.1 200 OK\r\nContent-Length: ${n.padStart(20, '0')}\r\n\r\n${mirrorRelease}`
+  );
+  assert.equal(long.status, 1, long.stdout);
+  assert.equal(long.stderr, mirrored('malformed HTTP response'));
+});
+
 test('kernel unknown provider names the update', { skip }, async () => {
   const { kernel } = await seven(pnpmGlobal);
   try {
