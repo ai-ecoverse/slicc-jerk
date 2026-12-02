@@ -614,7 +614,11 @@ fn kernel_verb_or_passthrough(
     let row = rows.into_iter().find(|r| r.provider == provider);
     let Some(row) = row else {
         return usage(
-            &format!("unknown provider {provider}; jerk list shows the configured ones"),
+            &format!(
+                "unknown provider {provider}; jerk list shows the configured ones, and if {provider} is a built-in newer than jerk {}, {}",
+                crate::version(),
+                crate::upgrade::here(ctx.env)
+            ),
             io,
         );
     };

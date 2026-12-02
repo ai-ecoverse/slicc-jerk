@@ -532,6 +532,42 @@ test('jerk upgrade replaces the binary with the verified latest release', { skip
   });
 });
 
+test('native jerk upgrade --check ignores a release page served without a redirect', {
+  skip,
+}, async (t) => {
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(req.url);
+    if (req.url === '/ai-ecoverse/slicc-jerk/releases/latest') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<meta property="og:url" content="/ai-ecoverse/slicc-jerk/releases/tag/v9.9.9" />');
+      return;
+    }
+    res.writeHead(503).end('unavailable');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const { sb, install } = setup();
+  const bin = install();
+  const result = await runAt(bin, ['upgrade', '--check'], {
+    ...sb.env,
+    SLICC_UPDATE_API_BASE: base,
+    SLICC_UPDATE_WEB_BASE: base,
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(
+    result.stderr,
+    `${notice('upgrade', base)}jerk upgrade: SLICC_UPDATE_WEB_BASE overrides github.com with ${base}\njerk upgrade: asking GitHub for the latest release: HTTP 503 (and ${base}/ai-ecoverse/slicc-jerk/releases/latest: HTTP 200)\n`
+  );
+  assert.deepEqual(seen, [
+    '/ai-ecoverse/slicc-jerk/releases/latest',
+    '/repos/ai-ecoverse/slicc-jerk/releases/latest',
+  ]);
+  untouched(bin);
+});
+
 test('upgrade and update are reserved, so no provider can use them', () => {
   const sb = sandbox();
   sb.writeUser(

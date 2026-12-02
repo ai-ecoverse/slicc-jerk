@@ -58,12 +58,84 @@ pub fn run(command: &str, args: &[String], env: &Env, io: &mut Io<'_>) -> Exit {
 }
 
 #[cfg(target_os = "wasi")]
-fn native(command: &str, _check: bool, _force: bool, _env: &Env, io: &mut Io<'_>) -> Exit {
-    let _ = writeln!(
-        io.err,
-        "jerk {command}: not available in the kernel build; seven updates it"
-    );
-    Exit::Unsupported
+fn native(command: &str, check: bool, _force: bool, env: &Env, io: &mut Io<'_>) -> Exit {
+    let how = here(env);
+    if !check {
+        let _ = writeln!(
+            io.err,
+            "jerk {command}: not available in the kernel build; {how}"
+        );
+        return Exit::Unsupported;
+    }
+    if let Some(base) = env.var(API_ENV) {
+        let origin = url::Url::parse(base)
+            .ok()
+            .filter(url::Url::has_host)
+            .map(|parsed| parsed.origin().ascii_serialization())
+            .unwrap_or_else(|| "an unparseable URL".to_string());
+        let _ = writeln!(
+            io.err,
+            "jerk {command}: {API_ENV} overrides the GitHub API with {origin}"
+        );
+    }
+    let api = env
+        .var(API_ENV)
+        .unwrap_or(DEFAULT_API)
+        .trim_end_matches('/');
+    match kernel_latest(api) {
+        Ok(latest) => {
+            let _ = io
+                .out
+                .write_all(report(crate::version(), &latest, &how).as_bytes());
+            Exit::Ok
+        }
+        Err(message) => {
+            let _ = writeln!(
+                io.err,
+                "jerk {command}: asking GitHub for the latest release: {message}; {how}"
+            );
+            Exit::Error
+        }
+    }
+}
+
+#[cfg(target_os = "wasi")]
+fn kernel_latest(api: &str) -> Result<String, String> {
+    let releases = format!("{api}/repos/{REPO}/releases/");
+    let url = allowed_url(&format!("{releases}latest"))
+        .map_err(|_| "refusing the update API's URL".to_string())?;
+    let agent = format!("jerk/{}", normalize(crate::version()));
+    let headers = [
+        ("User-Agent", agent.as_str()),
+        ("Accept", "application/vnd.github+json"),
+    ];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let response = crate::oauth::kernel_http::fetch(url.as_str(), &headers, MAX_JSON, deadline)?;
+    match response.status {
+        200 => {}
+        301 | 302 | 303 | 307 | 308 => return Err("refusing a redirect".to_string()),
+        status @ (403 | 429) if response.rate_limited => {
+            return Err(format!(
+                "HTTP {status} (GitHub's API rate limit is used up)"
+            ))
+        }
+        status => return Err(format!("HTTP {status}")),
+    }
+    let json: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|_| "the latest release is not valid JSON".to_string())?;
+    let own = json
+        .get("url")
+        .and_then(|u| u.as_str())
+        .and_then(|u| u.strip_prefix(&releases))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    if !own {
+        return Err(format!("the answer is not a release of {REPO}"));
+    }
+    let tag = json.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
+    if !is_release_version(tag) {
+        return Err("the latest release has an unexpected tag".to_string());
+    }
+    Ok(normalize(tag).to_string())
 }
 
 #[cfg(not(target_os = "wasi"))]
@@ -209,19 +281,25 @@ pub(crate) enum Plan {
     Replace,
 }
 
+pub(crate) fn report(current: &str, latest: &str, how: &str) -> String {
+    let dev = is_development(current);
+    let current = normalize(current);
+    if dev {
+        format!("latest release: {latest} (this is a development build, {current})\n")
+    } else if is_newer(latest, current) {
+        format!("jerk {latest} is available (you have {current}); {how}\n")
+    } else {
+        format!("jerk {current} is up to date\n")
+    }
+}
+
 pub(crate) fn plan(current: &str, latest: &str, check: bool, force: bool) -> Plan {
+    if check {
+        return Plan::Report(report(current, latest, "run `jerk upgrade`"));
+    }
     let dev = is_development(current);
     let current = normalize(current);
     let newer = is_newer(latest, current);
-    if check {
-        return Plan::Report(if dev {
-            format!("latest release: {latest} (this is a development build, {current})\n")
-        } else if newer {
-            format!("jerk {latest} is available (you have {current}); run `jerk upgrade`\n")
-        } else {
-            format!("jerk {current} is up to date\n")
-        });
-    }
     if dev && !force {
         return Plan::Refuse(format!(
             "refusing to replace a development build ({current}) with release {latest}; pass --force to replace it"
@@ -294,6 +372,60 @@ const CARGO_ADVICE: &str = "jerk was installed with cargo; update it with `cargo
 const SLICC_ADVICE: &str =
     "jerk was installed by the slicc CLI; update it with `slicc install jerk`";
 const APP_ADVICE: &str = "jerk runs inside an app bundle; the app updates it";
+const SYSTEM_PNPM: &str = "/usr/local/share/pnpm/global/";
+const PACKAGE_WASM: &str = "node_modules/@ai-ecoverse/slicc-jerk/bin/jerk.wasm";
+const SYSTEM_UPDATE: &str = "update jerk with `sudo env PATH=/usr/local/share/pnpm/bin:/usr/local/bin:/usr/bin:/bin pnpm add -g @ai-ecoverse/slicc-jerk@latest`";
+const USER_UPDATE: &str = "update jerk with `pnpm add -g @ai-ecoverse/slicc-jerk@latest`";
+const UNKNOWN_UPDATE: &str = "update @ai-ecoverse/slicc-jerk the way this jerk was installed";
+
+pub(crate) fn here(env: &Env) -> String {
+    let exe = std::fs::read_link("/proc/self/exe").unwrap_or_default();
+    kernel_advice(&exe, env.var("HOME")).to_string()
+}
+
+pub(crate) fn kernel_advice(exe: &Path, home: Option<&str>) -> &'static str {
+    let Some(text) = exe.to_str() else {
+        return UNKNOWN_UPDATE;
+    };
+    if pnpm_global(text.strip_prefix(SYSTEM_PNPM)) {
+        return SYSTEM_UPDATE;
+    }
+    let user = home
+        .filter(|home| {
+            home.len() > 1
+                && home.starts_with('/')
+                && !home.ends_with('/')
+                && home.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .map(|home| format!("{home}/.local/share/pnpm/global/"));
+    if user.is_some_and(|prefix| pnpm_global(text.strip_prefix(&prefix))) {
+        return USER_UPDATE;
+    }
+    UNKNOWN_UPDATE
+}
+
+fn hex(text: &str, max: usize) -> bool {
+    (1..=max).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn pnpm_global(rest: Option<&str>) -> bool {
+    let Some((version, rest)) = rest.and_then(|rest| rest.split_once('/')) else {
+        return false;
+    };
+    let Some((group, rest)) = rest.split_once('/') else {
+        return false;
+    };
+    let layout = version
+        .strip_prefix('v')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let parts: Vec<&str> = group.split('-').collect();
+    let named = (parts.len() == 1 && group.len() == 64 && hex(group, 64))
+        || ((2..=3).contains(&parts.len()) && parts.iter().all(|part| hex(part, 32)));
+    layout && named && rest == PACKAGE_WASM
+}
 
 pub(crate) fn managed_by(setup: &Setup) -> Option<&'static str> {
     let parts: Vec<String> = setup
