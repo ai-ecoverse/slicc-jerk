@@ -182,15 +182,21 @@ impl From<String> for Fail {
 
 pub(crate) fn origin(base: &str) -> String {
     url::Url::parse(base)
-        .ok()
-        .filter(url::Url::has_host)
-        .map(|parsed| parsed.origin().ascii_serialization())
-        .unwrap_or_else(|| "an unparseable URL".to_string())
+        .map(|parsed| endpoint(&parsed))
+        .unwrap_or_else(|_| "an unparseable URL".to_string())
+}
+
+fn endpoint(parsed: &url::Url) -> String {
+    match (parsed.host_str(), parsed.port()) {
+        (Some(host), Some(port)) => format!("{}://{host}:{port}", parsed.scheme()),
+        (Some(host), None) => format!("{}://{host}", parsed.scheme()),
+        (None, _) => "an unparseable URL".to_string(),
+    }
 }
 
 pub(crate) fn allowed_url(text: &str) -> Result<url::Url, String> {
     let parsed = url::Url::parse(text).map_err(|_| "refusing an unparseable URL".to_string())?;
-    let origin = parsed.origin().ascii_serialization();
+    let origin = endpoint(&parsed);
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(format!(
             "refusing {origin}: release URLs can't carry credentials"
@@ -882,10 +888,13 @@ mod native {
         let got = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let want = format!("jerk {version}");
         if got != want {
-            let got: String = got.chars().take(64).collect();
-            return Err(format!(
-                "the downloaded binary reports {got:?}, expected {want:?}"
-            ));
+            let reported = got
+                .strip_prefix("jerk ")
+                .filter(|v| is_release_version(v) && v.bytes().all(|b| b != b'v'));
+            return Err(match reported {
+                Some(v) => format!("the downloaded binary reports \"jerk {v}\", expected {want:?}"),
+                None => format!("the downloaded binary does not report {want:?}"),
+            });
         }
         Ok(())
     }

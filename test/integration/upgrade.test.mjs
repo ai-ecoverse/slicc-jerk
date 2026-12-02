@@ -572,7 +572,7 @@ test('native jerk upgrade shows only the origin of the update URLs', { skip }, a
   const secrets = ['p4th-s3cret', 'qu3ry-s3cret', 'fr4g-s3cret'];
   const [path, query, fragment] = secrets;
   const state = { api: 200, web: 'tag', downloads: 0 };
-  const payload = script('9.9.9');
+  let payload = script('9.9.9');
   const server = createServer((req, res) => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     if (req.url.startsWith(`/${path}-api`)) {
@@ -648,6 +648,33 @@ test('native jerk upgrade shows only the origin of the update URLs', { skip }, a
     assert.equal(result.stderr, apiNotice(origin));
     assert.match(result.stdout, /^upgrading jerk .* to 9\.9\.9\nupgraded .* to jerk 9\.9\.9/);
     assert.equal(state.downloads, 1);
+  });
+
+  await t.test('a binary that echoes the override is not quoted', async () => {
+    Object.assign(state, { api: 200, downloads: 0 });
+    payload = Buffer.from('#!/bin/sh\necho "jerk $SLICC_UPDATE_API_BASE"\n');
+    try {
+      const result = await run(['upgrade', '--force'], { SLICC_UPDATE_API_BASE: api });
+      assert.equal(result.status, 1);
+      assert.equal(
+        result.stderr,
+        `${apiNotice(origin)}jerk upgrade: the downloaded binary does not report "jerk 9.9.9"\n`
+      );
+      assert.equal(state.downloads, 1);
+    } finally {
+      payload = script('9.9.9');
+    }
+  });
+
+  await t.test('a refused base without a web origin keeps its scheme, host and port', async () => {
+    const result = await run(['upgrade', '--check'], {
+      SLICC_UPDATE_API_BASE: `ssh://example.invalid:2222/${path}?k=${query}#${fragment}`,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(
+      result.stderr,
+      `${apiNotice('ssh://example.invalid:2222')}jerk upgrade: asking GitHub for the latest release: refusing ssh://example.invalid:2222: ${refusal}\n`
+    );
   });
 
   await t.test('a successful check through the release page', async () => {
