@@ -59,7 +59,6 @@ pub fn run(command: &str, args: &[String], env: &Env, io: &mut Io<'_>) -> Exit {
 
 #[cfg(target_os = "wasi")]
 fn native(command: &str, check: bool, _force: bool, env: &Env, io: &mut Io<'_>) -> Exit {
-    notices(command, env, io);
     let how = here(env);
     if !check {
         let _ = writeln!(
@@ -68,36 +67,75 @@ fn native(command: &str, check: bool, _force: bool, env: &Env, io: &mut Io<'_>) 
         );
         return Exit::Unsupported;
     }
-    let setup = Setup {
-        token: None,
-        ..Setup::new(
-            env,
-            PathBuf::new(),
-            Some("jerk.wasm".to_string()),
-            "the kernel".to_string(),
-        )
-    };
-    let result = match latest(&setup) {
-        Ok(release) => {
+    if let Some(base) = env.var(API_ENV) {
+        let _ = writeln!(
+            io.err,
+            "jerk {command}: {API_ENV} overrides the GitHub API with {}",
+            shown(base)
+        );
+    }
+    let api = env
+        .var(API_ENV)
+        .unwrap_or(DEFAULT_API)
+        .trim_end_matches('/');
+    match kernel_latest(api) {
+        Ok(latest) => {
             let _ = io
                 .out
-                .write_all(report(&setup.version, &release.version, &how).as_bytes());
-            Ok(())
+                .write_all(report(crate::version(), &latest, &how).as_bytes());
+            Exit::Ok
         }
-        Err(Fail::Error(message)) => Err(Fail::Error(format!("{message}; {how}"))),
-        Err(refused) => Err(refused),
-    };
-    finish(command, result, io)
+        Err(message) => {
+            let _ = writeln!(
+                io.err,
+                "jerk {command}: asking GitHub for the latest release: {message}; {how}"
+            );
+            Exit::Error
+        }
+    }
+}
+
+#[cfg(target_os = "wasi")]
+fn kernel_latest(api: &str) -> Result<String, String> {
+    let releases = format!("{api}/repos/{REPO}/releases/");
+    let url = allowed_url(&format!("{releases}latest"))
+        .map_err(|_| "refusing the update API's URL".to_string())?;
+    let agent = format!("jerk/{}", normalize(crate::version()));
+    let headers = [
+        ("User-Agent", agent.as_str()),
+        ("Accept", "application/vnd.github+json"),
+    ];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let response = crate::oauth::kernel_http::fetch(url.as_str(), &headers, MAX_JSON, deadline)?;
+    match response.status {
+        200 => {}
+        301 | 302 | 303 | 307 | 308 => return Err("refusing a redirect".to_string()),
+        status @ (403 | 429) if response.rate_limited => {
+            return Err(format!(
+                "HTTP {status} (GitHub's API rate limit is used up)"
+            ))
+        }
+        status => return Err(format!("HTTP {status}")),
+    }
+    let json: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|_| "the latest release is not valid JSON".to_string())?;
+    let own = json
+        .get("url")
+        .and_then(|u| u.as_str())
+        .and_then(|u| u.strip_prefix(&releases))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    if !own {
+        return Err(format!("the answer is not a release of {REPO}"));
+    }
+    let tag = json.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
+    if !is_release_version(tag) {
+        return Err("the latest release has an unexpected tag".to_string());
+    }
+    Ok(normalize(tag).to_string())
 }
 
 #[cfg(not(target_os = "wasi"))]
 fn native(command: &str, check: bool, force: bool, env: &Env, io: &mut Io<'_>) -> Exit {
-    notices(command, env, io);
-    let result = Setup::from_process(env).and_then(|setup| upgrade(&setup, check, force, io.out));
-    finish(command, result, io)
-}
-
-fn notices(command: &str, env: &Env, io: &mut Io<'_>) {
     if let Some(base) = env.var(API_ENV) {
         let _ = writeln!(
             io.err,
@@ -112,6 +150,8 @@ fn notices(command: &str, env: &Env, io: &mut Io<'_>) {
             shown(base)
         );
     }
+    let result = Setup::from_process(env).and_then(|setup| upgrade(&setup, check, force, io.out));
+    finish(command, result, io)
 }
 
 pub(crate) fn finish(command: &str, result: Result<(), Fail>, io: &mut Io<'_>) -> Exit {
@@ -267,16 +307,6 @@ pub(crate) fn plan(current: &str, latest: &str, check: bool, force: bool) -> Pla
     Plan::Replace
 }
 
-pub(crate) fn page_tag(body: &[u8], web: &str) -> Option<String> {
-    let text = String::from_utf8_lossy(body);
-    let marker = r#"<meta property="og:url" content=""#;
-    let at = text.find(marker)? + marker.len();
-    let value = &text[at..at + text[at..].find('"')?];
-    let path = value.strip_prefix(web).unwrap_or(value);
-    let tag = path.strip_prefix(&format!("/{REPO}{TAG_PATH}"))?;
-    is_release_version(tag).then(|| tag.to_string())
-}
-
 pub(crate) fn asset_name(os: &str, arch: &str) -> Option<String> {
     let os = match os {
         "macos" => "darwin",
@@ -339,6 +369,7 @@ const SLICC_ADVICE: &str =
     "jerk was installed by the slicc CLI; update it with `slicc install jerk`";
 const APP_ADVICE: &str = "jerk runs inside an app bundle; the app updates it";
 const SYSTEM_PNPM: &str = "/usr/local/share/pnpm/global/";
+const PACKAGE_WASM: &str = "node_modules/@ai-ecoverse/slicc-jerk/bin/jerk.wasm";
 const SYSTEM_UPDATE: &str = "update jerk with `sudo env PATH=/usr/local/share/pnpm/bin:/usr/local/bin:/usr/bin:/bin pnpm add -g @ai-ecoverse/slicc-jerk@latest`";
 const USER_UPDATE: &str = "update jerk with `pnpm add -g @ai-ecoverse/slicc-jerk@latest`";
 const UNKNOWN_UPDATE: &str = "update @ai-ecoverse/slicc-jerk the way this jerk was installed";
@@ -356,8 +387,12 @@ pub(crate) fn kernel_advice(exe: &Path, home: Option<&str>) -> &'static str {
         return SYSTEM_UPDATE;
     }
     let user = home
-        .map(|home| home.trim_end_matches('/'))
-        .filter(|home| home.starts_with('/') && home.len() > 1)
+        .filter(|home| {
+            home.len() > 1
+                && home.starts_with('/')
+                && !home.ends_with('/')
+                && home.bytes().all(|b| b.is_ascii_graphic())
+        })
         .map(|home| format!("{home}/.local/share/pnpm/global/"));
     if user.is_some_and(|prefix| pnpm_global(text.strip_prefix(&prefix))) {
         return USER_UPDATE;
@@ -365,24 +400,27 @@ pub(crate) fn kernel_advice(exe: &Path, home: Option<&str>) -> &'static str {
     UNKNOWN_UPDATE
 }
 
+fn hex(text: &str, max: usize) -> bool {
+    (1..=max).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn pnpm_global(rest: Option<&str>) -> bool {
-    let Some(rest) = rest else {
+    let Some((version, rest)) = rest.and_then(|rest| rest.split_once('/')) else {
         return false;
     };
-    let parts: Vec<&str> = rest.split('/').collect();
-    if parts
-        .iter()
-        .any(|part| part.is_empty() || *part == "." || *part == "..")
-    {
+    let Some((group, rest)) = rest.split_once('/') else {
         return false;
-    }
-    match parts.as_slice() {
-        [_, _, "node_modules", "@ai-ecoverse", "slicc-jerk", _, ..] => true,
-        [_, _, "node_modules", ".pnpm", store, "node_modules", "@ai-ecoverse", "slicc-jerk", _, ..] => {
-            store.starts_with("@ai-ecoverse+slicc-jerk@")
-        }
-        _ => false,
-    }
+    };
+    let layout = version
+        .strip_prefix('v')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let parts: Vec<&str> = group.split('-').collect();
+    let named = (parts.len() == 1 && group.len() == 64 && hex(group, 64))
+        || ((2..=3).contains(&parts.len()) && parts.iter().all(|part| hex(part, 32)));
+    layout && named && rest == PACKAGE_WASM
 }
 
 pub(crate) fn managed_by(setup: &Setup) -> Option<&'static str> {
@@ -480,41 +518,24 @@ pub fn remove_parked() {
     }
 }
 
+#[cfg(not(target_os = "wasi"))]
 pub(crate) use native::*;
 
+#[cfg(not(target_os = "wasi"))]
 mod native {
     use super::*;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    #[cfg(not(target_os = "wasi"))]
-    use crate::oauth::http_client::fetch;
-    #[cfg(target_os = "wasi")]
-    use crate::oauth::kernel_http::fetch;
-
     impl Setup {
         pub(crate) fn from_process(env: &Env) -> Result<Setup, Fail> {
             let exe = std::env::current_exe()
                 .map_err(|err| Fail::Error(format!("locating this binary: {err}")))?;
-            Ok(Setup::new(
-                env,
-                real(exe),
-                asset_name(std::env::consts::OS, std::env::consts::ARCH),
-                format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-            ))
-        }
-
-        pub(crate) fn new(
-            env: &Env,
-            exe: PathBuf,
-            asset: Option<String>,
-            platform: String,
-        ) -> Setup {
-            Setup {
-                exe,
+            Ok(Setup {
+                exe: real(exe),
                 version: crate::version().to_string(),
-                asset,
-                platform,
+                asset: asset_name(std::env::consts::OS, std::env::consts::ARCH),
+                platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
                 api: env
                     .var(API_ENV)
                     .unwrap_or(DEFAULT_API)
@@ -534,7 +555,7 @@ mod native {
                 cargo_bins: cargo_bins(env),
                 slicc_bins: slicc_bins(env),
                 npm_launcher: env.var("JERK_LAUNCHER") == Some("npm"),
-            }
+            })
         }
     }
 
@@ -601,14 +622,15 @@ mod native {
             if let (true, Some(bearer)) = (to_api, bearer.as_deref()) {
                 headers.push(("Authorization", bearer));
             }
-            let response = fetch(current.as_str(), &headers, cap, total)?;
+            let response =
+                crate::oauth::http_client::fetch(current.as_str(), &headers, cap, total)?;
             match response.status {
                 200 => return Ok(response.body),
                 301 | 302 | 303 | 307 | 308 => {
                     current = follow(&current, response.status, response.location)?
                 }
                 status @ (403 | 429) if to_api && response.rate_limited => {
-                    let hint = if setup.token.is_some() || cfg!(target_os = "wasi") {
+                    let hint = if setup.token.is_some() {
                         ""
                     } else {
                         "; set GH_TOKEN or GITHUB_TOKEN for a higher one"
@@ -647,30 +669,26 @@ mod native {
         let releases = format!("{web}/{REPO}/releases");
         let url = allowed_url(&format!("{releases}/latest"))?;
         let agent = format!("jerk/{}", normalize(&setup.version));
-        let response = fetch(
+        let response = crate::oauth::http_client::fetch(
             url.as_str(),
             &[("User-Agent", agent.as_str())],
             MAX_JSON,
             Duration::from_secs(60),
         )?;
-        let tag = match response.status {
-            200 => page_tag(&response.body, web)
-                .ok_or_else(|| "the latest release page names no release tag".to_string())?,
-            301 | 302 | 303 | 307 | 308 => {
-                let next = follow(&url, response.status, response.location)?;
-                next.path()
-                    .rfind(TAG_PATH)
-                    .map(|at| next.path()[at + TAG_PATH.len()..].to_string())
-                    .ok_or_else(|| {
-                        format!(
-                            "redirected to {}, not to a release tag",
-                            shown(next.as_str())
-                        )
-                    })?
-            }
-            status => return Err(format!("HTTP {status}")),
-        };
-        let tag = tag.as_str();
+        if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+            return Err(format!("HTTP {}", response.status));
+        }
+        let next = follow(&url, response.status, response.location)?;
+        let tag = next
+            .path()
+            .rfind(TAG_PATH)
+            .map(|at| &next.path()[at + TAG_PATH.len()..])
+            .ok_or_else(|| {
+                format!(
+                    "redirected to {}, not to a release tag",
+                    shown(next.as_str())
+                )
+            })?;
         if !is_release_version(tag) {
             return Err("the latest release has an unexpected tag".to_string());
         }

@@ -71,19 +71,17 @@ pub fn request(
 }
 
 const HEAD_MAX: usize = 64 << 10;
-const LIMIT: Duration = Duration::from_secs(15);
 const FAILED: &str = "HTTP request failed";
 const MALFORMED: &str = "malformed HTTP response";
 const TIMED_OUT: &str = "no complete answer in time";
 
 pub struct Fetched {
     pub status: u16,
-    pub location: Option<String>,
     pub rate_limited: bool,
     pub body: Vec<u8>,
 }
 
-fn proxy(scheme: &str) -> Result<(String, u16), String> {
+fn proxy(scheme: &str) -> Result<std::net::SocketAddr, String> {
     let names: &[&str] = if scheme == "https" {
         &["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
     } else {
@@ -99,11 +97,13 @@ fn proxy(scheme: &str) -> Result<(String, u16), String> {
     } else {
         format!("http://{named}")
     };
-    url::Url::parse(&text)
-        .ok()
-        .filter(|parsed| parsed.scheme() == "http")
-        .and_then(|parsed| Some((parsed.host_str()?.to_string(), parsed.port().unwrap_or(80))))
-        .ok_or_else(|| "the kernel's fetch proxy is not an http:// address".to_string())
+    let parsed = url::Url::parse(&text).ok().filter(|p| p.scheme() == "http");
+    let port = parsed.as_ref().and_then(url::Url::port).unwrap_or(80);
+    match parsed.as_ref().and_then(url::Url::host) {
+        Some(url::Host::Ipv4(ip)) => Ok((ip, port).into()),
+        Some(url::Host::Ipv6(ip)) => Ok((ip, port).into()),
+        _ => Err("the kernel's fetch proxy is not an http:// IP address".to_string()),
+    }
 }
 
 fn left(deadline: Instant) -> Result<Duration, String> {
@@ -111,6 +111,34 @@ fn left(deadline: Instant) -> Result<Duration, String> {
         .checked_duration_since(Instant::now())
         .filter(|rest| !rest.is_zero())
         .ok_or_else(|| TIMED_OUT.to_string())
+}
+
+fn io_error(e: std::io::Error) -> String {
+    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
+        TIMED_OUT.to_string()
+    } else {
+        FAILED.to_string()
+    }
+}
+
+fn send(
+    stream: &mut wasix_net::TcpStream,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> Result<(), String> {
+    while !bytes.is_empty() {
+        stream
+            .set_write_timeout(Some(left(deadline)?))
+            .map_err(|_| FAILED.to_string())?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(FAILED.to_string()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(io_error(e)),
+        }
+        left(deadline)?;
+    }
+    Ok(())
 }
 
 fn more(
@@ -122,17 +150,10 @@ fn more(
         .set_read_timeout(Some(left(deadline)?))
         .map_err(|_| FAILED.to_string())?;
     let mut buf = [0u8; 16 << 10];
-    match stream.read(&mut buf) {
-        Ok(n) => {
-            into.extend_from_slice(&buf[..n]);
-            left(deadline)?;
-            Ok(n)
-        }
-        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            Err(TIMED_OUT.to_string())
-        }
-        Err(_) => Err(FAILED.to_string()),
-    }
+    let n = stream.read(&mut buf).map_err(io_error)?;
+    into.extend_from_slice(&buf[..n]);
+    left(deadline)?;
+    Ok(n)
 }
 
 struct Head {
@@ -141,12 +162,20 @@ struct Head {
 }
 
 impl Head {
-    fn field(&self, name: &str) -> Option<&str> {
+    fn all(&self, name: &str) -> Vec<&str> {
         self.fields
             .iter()
-            .find(|(key, _)| key == name)
+            .filter(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
+            .collect()
     }
+}
+
+fn token(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 fn parse_head(bytes: &[u8]) -> Option<Head> {
@@ -174,7 +203,7 @@ fn parse_head(bytes: &[u8]) -> Option<Head> {
     let mut fields = Vec::new();
     for line in lines {
         let (name, value) = line.split_once(':')?;
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
+        if !token(name) {
             return None;
         }
         fields.push((name.to_ascii_lowercase(), value.trim().to_string()));
@@ -182,35 +211,40 @@ fn parse_head(bytes: &[u8]) -> Option<Head> {
     Some(Head { status, fields })
 }
 
+fn content_length(head: &Head) -> Result<Option<u64>, String> {
+    match head.all("content-length").as_slice() {
+        [] => Ok(None),
+        [text]
+            if !text.is_empty() && text.len() <= 19 && text.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            text.parse().map(Some).map_err(|_| MALFORMED.to_string())
+        }
+        _ => Err(MALFORMED.to_string()),
+    }
+}
+
 pub fn fetch(
     url: &str,
     headers: &[(&str, &str)],
     cap: u64,
-    timeout: Duration,
+    deadline: Instant,
 ) -> Result<Fetched, String> {
-    let deadline = Instant::now() + timeout.min(LIMIT);
     let target = url::Url::parse(url).map_err(|_| FAILED.to_string())?;
     let host = target.host_str().ok_or_else(|| FAILED.to_string())?;
     let authority = match target.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
     };
-    let (proxy_host, proxy_port) = proxy(target.scheme())?;
-    let addr = wasix_net::resolve(&proxy_host, proxy_port)
-        .ok()
-        .and_then(|found| found.into_iter().next())
-        .ok_or_else(|| FAILED.to_string())?;
-    let mut stream = wasix_net::TcpStream::connect_timeout(&addr, left(deadline)?)
-        .map_err(|_| FAILED.to_string())?;
+    let addr = proxy(target.scheme())?;
+    let mut stream =
+        wasix_net::TcpStream::connect_timeout(&addr, left(deadline)?).map_err(io_error)?;
+    left(deadline)?;
     let mut request = format!("GET {target} HTTP/1.0\r\nHost: {authority}\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("Connection: close\r\n\r\n");
-    stream
-        .set_write_timeout(Some(left(deadline)?))
-        .and_then(|()| stream.write_all(request.as_bytes()))
-        .map_err(|_| FAILED.to_string())?;
+    send(&mut stream, request.as_bytes(), deadline)?;
     let mut data = Vec::new();
     let end = loop {
         if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -227,13 +261,10 @@ pub fn fetch(
         return Err("the response head is over 64 KiB".to_string());
     }
     let head = parse_head(&data[..end]).ok_or_else(|| MALFORMED.to_string())?;
-    if head.field("transfer-encoding").is_some() {
+    if !head.all("transfer-encoding").is_empty() {
         return Err(MALFORMED.to_string());
     }
-    let length = match head.field("content-length") {
-        Some(text) => Some(text.parse::<u64>().map_err(|_| MALFORMED.to_string())?),
-        None => None,
-    };
+    let length = content_length(&head)?;
     let mut body = data.split_off(end + 4);
     loop {
         if let Some(length) = length.filter(|length| body.len() as u64 >= *length) {
@@ -252,10 +283,10 @@ pub fn fetch(
             break;
         }
     }
+    let rate_limited = head.all("x-ratelimit-remaining") == ["0"];
     Ok(Fetched {
         status: head.status,
-        location: head.field("location").map(str::to_string),
-        rate_limited: head.field("x-ratelimit-remaining") == Some("0"),
+        rate_limited,
         body,
     })
 }
