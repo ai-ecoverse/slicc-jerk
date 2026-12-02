@@ -471,7 +471,7 @@ test('jerk upgrade replaces the binary with the verified latest release', { skip
     assert.equal(result.status, 1);
     assert.equal(
       result.stderr.slice(both('upgrade').length),
-      `jerk upgrade: asking GitHub for the latest release: HTTP 403 (and ${fake.base}/ai-ecoverse/slicc-jerk/releases/latest: HTTP 403)\n`
+      `jerk upgrade: asking GitHub for the latest release: HTTP 403 (and the latest release page on ${fake.base}: HTTP 403)\n`
     );
     untouched(bin);
   });
@@ -559,13 +559,171 @@ test('native jerk upgrade --check ignores a release page served without a redire
   assert.equal(result.stdout, '');
   assert.equal(
     result.stderr,
-    `${notice('upgrade', base)}jerk upgrade: SLICC_UPDATE_WEB_BASE overrides github.com with ${base}\njerk upgrade: asking GitHub for the latest release: HTTP 503 (and ${base}/ai-ecoverse/slicc-jerk/releases/latest: HTTP 200)\n`
+    `${notice('upgrade', base)}jerk upgrade: SLICC_UPDATE_WEB_BASE overrides github.com with ${base}\njerk upgrade: asking GitHub for the latest release: HTTP 503 (and the latest release page on ${base}: HTTP 200)\n`
   );
   assert.deepEqual(seen, [
     '/ai-ecoverse/slicc-jerk/releases/latest',
     '/repos/ai-ecoverse/slicc-jerk/releases/latest',
   ]);
   untouched(bin);
+});
+
+test('native jerk upgrade shows only the origin of the update URLs', { skip }, async (t) => {
+  const secrets = ['p4th-s3cret', 'qu3ry-s3cret', 'fr4g-s3cret'];
+  const [path, query, fragment] = secrets;
+  const state = { api: 200, web: 'tag', downloads: 0 };
+  let payload = script('9.9.9');
+  const server = createServer((req, res) => {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    if (req.url.startsWith(`/${path}-api`)) {
+      if (state.api !== 200) {
+        res.writeHead(state.api).end('unavailable');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v9.9.9',
+          assets: [
+            { name: asset, browser_download_url: `${origin}/dl/${asset}` },
+            { name: 'SHA256SUMS', browser_download_url: `${origin}/dl/SHA256SUMS` },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.url.startsWith(`/${path}-web`)) {
+      if (state.web === 'page') {
+        res.writeHead(200).end('page');
+        return;
+      }
+      const target =
+        state.web === 'tag'
+          ? `/${path}-mirror/releases/tag/v9.9.9?sig=${query}#${fragment}`
+          : `/${path}-elsewhere?sig=${query}#${fragment}`;
+      res.writeHead(302, { location: `${origin}${target}` }).end();
+      return;
+    }
+    if (req.url === `/dl/${asset}`) {
+      state.downloads += 1;
+      res.writeHead(200).end(payload);
+      return;
+    }
+    if (req.url === '/dl/SHA256SUMS') {
+      res.writeHead(200).end(`${sha256(payload)}  ${asset}\n`);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const api = `${origin}/${path}-api?k=${query}#${fragment}`;
+  const web = `${origin}/${path}-web?k=${query}#${fragment}`;
+  const apiNotice = (base) =>
+    `jerk upgrade: SLICC_UPDATE_API_BASE overrides the GitHub API with ${base}\n`;
+  const webNotice = `jerk upgrade: SLICC_UPDATE_WEB_BASE overrides github.com with ${origin}\n`;
+  const { sb, install } = setup();
+  const run = async (args, extra) => {
+    const result = await runAt(install(), args, { ...sb.env, ...extra });
+    for (const secret of secrets) {
+      assert.doesNotMatch(result.stdout, new RegExp(secret));
+      assert.doesNotMatch(result.stderr, new RegExp(secret));
+    }
+    return result;
+  };
+
+  await t.test('a successful check through the API', async () => {
+    Object.assign(state, { api: 200 });
+    const result = await run(['upgrade', '--check'], { SLICC_UPDATE_API_BASE: api });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, apiNotice(origin));
+    assert.match(result.stdout, /9\.9\.9/);
+  });
+
+  await t.test('a successful upgrade through the API', async () => {
+    Object.assign(state, { api: 200, downloads: 0 });
+    const result = await run(['upgrade', '--force'], { SLICC_UPDATE_API_BASE: api });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, apiNotice(origin));
+    assert.match(result.stdout, /^upgrading jerk .* to 9\.9\.9\nupgraded .* to jerk 9\.9\.9/);
+    assert.equal(state.downloads, 1);
+  });
+
+  await t.test('a binary that echoes the override is not quoted', async () => {
+    Object.assign(state, { api: 200, downloads: 0 });
+    payload = Buffer.from('#!/bin/sh\necho "jerk $SLICC_UPDATE_API_BASE"\n');
+    try {
+      const result = await run(['upgrade', '--force'], { SLICC_UPDATE_API_BASE: api });
+      assert.equal(result.status, 1);
+      assert.equal(
+        result.stderr,
+        `${apiNotice(origin)}jerk upgrade: the downloaded binary does not report "jerk 9.9.9"\n`
+      );
+      assert.equal(state.downloads, 1);
+    } finally {
+      payload = script('9.9.9');
+    }
+  });
+
+  await t.test('a refused base without a web origin keeps its scheme, host and port', async () => {
+    const result = await run(['upgrade', '--check'], {
+      SLICC_UPDATE_API_BASE: `ssh://example.invalid:2222/${path}?k=${query}#${fragment}`,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(
+      result.stderr,
+      `${apiNotice('ssh://example.invalid:2222')}jerk upgrade: asking GitHub for the latest release: refusing ssh://example.invalid:2222: ${refusal}\n`
+    );
+  });
+
+  await t.test('a successful check through the release page', async () => {
+    Object.assign(state, { api: 503, web: 'tag' });
+    const result = await run(['upgrade', '--check'], {
+      SLICC_UPDATE_API_BASE: api,
+      SLICC_UPDATE_WEB_BASE: web,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, apiNotice(origin) + webNotice);
+    assert.match(result.stdout, /9\.9\.9/);
+  });
+
+  await t.test('a failed API and release page', async () => {
+    Object.assign(state, { api: 503, web: 'page' });
+    const result = await run(['upgrade', '--check'], {
+      SLICC_UPDATE_API_BASE: api,
+      SLICC_UPDATE_WEB_BASE: web,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.equal(
+      result.stderr,
+      `${apiNotice(origin)}${webNotice}jerk upgrade: asking GitHub for the latest release: HTTP 503 (and the latest release page on ${origin}: HTTP 200)\n`
+    );
+  });
+
+  await t.test('a release page that redirects elsewhere', async () => {
+    Object.assign(state, { api: 503, web: 'elsewhere' });
+    const result = await run(['upgrade', '--check'], {
+      SLICC_UPDATE_API_BASE: api,
+      SLICC_UPDATE_WEB_BASE: web,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(
+      result.stderr,
+      `${apiNotice(origin)}${webNotice}jerk upgrade: asking GitHub for the latest release: HTTP 503 (and the latest release page on ${origin}: redirected to ${origin}, not to a release tag)\n`
+    );
+  });
+
+  await t.test('a refused API base', async () => {
+    const base = `http://user:${query}@api.example.com:8080/${path}?k=${query}#${fragment}`;
+    const result = await run(['upgrade', '--check'], { SLICC_UPDATE_API_BASE: base });
+    assert.equal(result.status, 1);
+    assert.equal(
+      result.stderr,
+      `${apiNotice('http://api.example.com:8080')}jerk upgrade: asking GitHub for the latest release: refusing http://api.example.com:8080: release URLs can't carry credentials\n`
+    );
+  });
 });
 
 test('upgrade and update are reserved, so no provider can use them', () => {

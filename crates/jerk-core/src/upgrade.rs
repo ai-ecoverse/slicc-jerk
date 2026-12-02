@@ -68,14 +68,10 @@ fn native(command: &str, check: bool, _force: bool, env: &Env, io: &mut Io<'_>) 
         return Exit::Unsupported;
     }
     if let Some(base) = env.var(API_ENV) {
-        let origin = url::Url::parse(base)
-            .ok()
-            .filter(url::Url::has_host)
-            .map(|parsed| parsed.origin().ascii_serialization())
-            .unwrap_or_else(|| "an unparseable URL".to_string());
         let _ = writeln!(
             io.err,
-            "jerk {command}: {API_ENV} overrides the GitHub API with {origin}"
+            "jerk {command}: {API_ENV} overrides the GitHub API with {}",
+            origin(base)
         );
     }
     let api = env
@@ -144,14 +140,14 @@ fn native(command: &str, check: bool, force: bool, env: &Env, io: &mut Io<'_>) -
         let _ = writeln!(
             io.err,
             "jerk {command}: {API_ENV} overrides the GitHub API with {}",
-            shown(base)
+            origin(base)
         );
     }
     if let Some(base) = env.var(WEB_ENV) {
         let _ = writeln!(
             io.err,
             "jerk {command}: {WEB_ENV} overrides github.com with {}",
-            shown(base)
+            origin(base)
         );
     }
     let result = Setup::from_process(env).and_then(|setup| upgrade(&setup, check, force, io.out));
@@ -184,22 +180,23 @@ impl From<String> for Fail {
     }
 }
 
-pub(crate) fn shown(base: &str) -> String {
-    match url::Url::parse(base) {
-        Ok(parsed) if parsed.username().is_empty() && parsed.password().is_none() => {
-            base.to_string()
-        }
-        Ok(parsed) => format!(
-            "{} (credentials hidden)",
-            parsed.origin().ascii_serialization()
-        ),
-        Err(_) => "an unparseable URL".to_string(),
+pub(crate) fn origin(base: &str) -> String {
+    url::Url::parse(base)
+        .map(|parsed| endpoint(&parsed))
+        .unwrap_or_else(|_| "an unparseable URL".to_string())
+}
+
+fn endpoint(parsed: &url::Url) -> String {
+    match (parsed.host_str(), parsed.port()) {
+        (Some(host), Some(port)) => format!("{}://{host}:{port}", parsed.scheme()),
+        (Some(host), None) => format!("{}://{host}", parsed.scheme()),
+        (None, _) => "an unparseable URL".to_string(),
     }
 }
 
 pub(crate) fn allowed_url(text: &str) -> Result<url::Url, String> {
     let parsed = url::Url::parse(text).map_err(|_| "refusing an unparseable URL".to_string())?;
-    let origin = parsed.origin().ascii_serialization();
+    let origin = endpoint(&parsed);
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(format!(
             "refusing {origin}: release URLs can't carry credentials"
@@ -659,8 +656,8 @@ mod native {
         };
         from_api(setup).map_err(|message| {
             Fail::Error(format!(
-                "{message} (and {}/{REPO}/releases/latest: {web_err})",
-                shown(web)
+                "{message} (and the latest release page on {}: {web_err})",
+                origin(web)
             ))
         })
     }
@@ -690,7 +687,7 @@ mod native {
             .ok_or_else(|| {
                 format!(
                     "redirected to {}, not to a release tag",
-                    shown(next.as_str())
+                    origin(next.as_str())
                 )
             })?;
         if !is_release_version(tag) {
@@ -891,10 +888,13 @@ mod native {
         let got = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let want = format!("jerk {version}");
         if got != want {
-            let got: String = got.chars().take(64).collect();
-            return Err(format!(
-                "the downloaded binary reports {got:?}, expected {want:?}"
-            ));
+            let reported = got
+                .strip_prefix("jerk ")
+                .filter(|v| is_release_version(v) && v.bytes().all(|b| b != b'v'));
+            return Err(match reported {
+                Some(v) => format!("the downloaded binary reports \"jerk {v}\", expected {want:?}"),
+                None => format!("the downloaded binary does not report {want:?}"),
+            });
         }
         Ok(())
     }
