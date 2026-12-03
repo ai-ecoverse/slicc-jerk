@@ -7,6 +7,7 @@ pub enum Exit {
     Unavailable,
     Unsupported,
     Refused,
+    Child(i32),
 }
 
 impl From<Exit> for i32 {
@@ -18,6 +19,7 @@ impl From<Exit> for i32 {
             Exit::SignIn => 3,
             Exit::Unavailable => 4,
             Exit::Unsupported => 5,
+            Exit::Child(status) => status,
         }
     }
 }

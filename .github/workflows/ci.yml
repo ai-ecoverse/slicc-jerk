@@ -39,7 +39,7 @@ jobs:
 
         Look for real defects, in this order:
         1. Secrets: no token, cookie or key is printed, logged, written where another user can read it, or sent anywhere but its provider; a refusal fails closed.
-        2. Providers: the TOML in crates/jerk-core/src/builtin.rs, config validation in crates/jerk-core/src/config.rs, and the README's lists stay in step.
+        2. Providers: the TOML in crates/jerk-core/providers.toml, config validation in crates/jerk-core/src/config.rs, and the README's lists stay in step.
         3. Consumers: the CLI's commands, flags and output, release asset names, `SHA256SUMS`, `install.sh`, the npm packages and `@ai-ecoverse/jerk-oauth`'s API.
         4. Tests: every behaviour change has an integration test in `test/integration/` that drives the real CLI with fake CLIs on `PATH` and the stub servers, and a fix's test fails without the fix.
         5. Repo rules: no comments anywhere, no unit tests in git, and a conventional-commit title.

@@ -159,7 +159,8 @@ export async function seven(mode, options = {}) {
     );
     await kernel.writeFile(
       `${minter}/minter.mjs`,
-      `export default async function(ctx) {
+      options.providerScript ??
+        `export default async function(ctx) {
         await ctx.fs.writeFile('/tmp/minter-call', 'called');
         const out = ctx.argv.includes('--version') ? '4.100.0' : ${options.providerCli ? `JSON.stringify({ token: '${fake}' })` : `'${fake}'`};
         await ctx.write(1, out); return 0;
