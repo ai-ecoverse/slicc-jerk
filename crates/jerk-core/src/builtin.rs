@@ -144,7 +144,8 @@ name = "Fastly"
 env = ["FASTLY_API_TOKEN"]
 domains = ["api.fastly.com"]
 requires = "fastly"
-params = { profile = "" }
+params = { profile = "", name = "sso" }
+kernel_login = { args = ["auth", "login", "--sso", "--token", "{name}"], remove_env = ["FASTLY_DEBUG_MODE"], authorize_prefix = "https://accounts.fastly.com/", redirect_uri = "http://localhost:8080/callback", requires_cli = "@ai-ecoverse/wasi-fastly 17.2.0-2 or later" }
 get = { run = ["fastly", "profile", "token", "{profile}", "--quiet"], parse = "text" }
 list = { run = ["fastly", "profile", "list", "--json", "--quiet"], parse = "json:" }
 create = { run = ["fastly", "sso", "{profile}"], interactive = true }

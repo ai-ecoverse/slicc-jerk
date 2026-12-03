@@ -8,7 +8,39 @@ use std::time::Duration;
 #[cfg(not(target_os = "wasi"))]
 use std::time::Instant;
 #[cfg(target_os = "wasi")]
-mod kernel_process;
+pub(crate) mod kernel_process;
+
+#[cfg(any(target_os = "wasi", all(test, jerk_unit)))]
+pub(crate) fn authorize_line(
+    child: impl std::io::Read,
+    prefix: &str,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<Option<String>> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut reader = BufReader::new(child);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = (&mut reader).take(65536).read_until(b'\n', &mut line)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if n == 65536 && !line.ends_with(b"\n") {
+            return Err(std::io::Error::other("provider output line too long"));
+        }
+        if let Some(url) = std::str::from_utf8(&line)
+            .ok()
+            .map(str::trim)
+            .filter(|s| s.starts_with(prefix))
+        {
+            out.write_all(reader.buffer())?;
+            out.flush()?;
+            return Ok(Some(url.to_string()));
+        }
+        out.write_all(&line)?;
+        out.flush()?;
+    }
+}
 
 const LAUNCHER_REFUSED: &[char] = &['%', '&', '|', '<', '>', '^', '"', '!', '(', ')'];
 const PATH_REFUSED: &[char] = &['%', '"', '!', '^'];

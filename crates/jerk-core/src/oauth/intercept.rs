@@ -82,32 +82,17 @@ pub fn run(
         None
     };
 
-    let target_params = match &browser_context {
-        Some(ctx_id) => json!({ "url": "about:blank", "browserContextId": ctx_id }),
-        None => json!({ "url": "about:blank" }),
-    };
-    let result = cdp
-        .call("Target.createTarget", target_params, None)
-        .map_err(map_cdp_error)?;
-    let target_id = result["targetId"]
-        .as_str()
-        .ok_or_else(|| OAuthError {
-            exit: Exit::Error,
-            message: "Target.createTarget returned no targetId".into(),
-        })?
-        .to_string();
-
-    let outcome = run_in_target(
-        cdp,
-        &target_id,
-        &config,
-        &authorize_url,
-        timeout_ms,
-        err,
-        cors_origins,
-    );
-
-    let _ = cdp.call("Target.closeTarget", json!({ "targetId": target_id }), None);
+    let outcome = with_sign_in_tab(cdp, browser_context.as_deref(), |cdp, target| {
+        run_in_target(
+            cdp,
+            target,
+            &config,
+            &authorize_url,
+            timeout_ms,
+            err,
+            cors_origins,
+        )
+    });
     if let Some(ctx_id) = &browser_context {
         let _ = cdp.call(
             "Target.disposeBrowserContext",
@@ -208,6 +193,72 @@ pub fn run(
         now_secs,
         http_post,
     )
+}
+
+fn with_sign_in_tab<T>(
+    cdp: &mut Cdp,
+    context: Option<&str>,
+    run: impl FnOnce(&mut Cdp, &str) -> Result<T, OAuthError>,
+) -> Result<T, OAuthError> {
+    let mut params = json!({ "url": "about:blank" });
+    if let Some(id) = context {
+        params["browserContextId"] = json!(id);
+    }
+    let target = cdp
+        .call("Target.createTarget", params, None)
+        .map_err(map_cdp_error)?;
+    let id = target["targetId"].as_str().ok_or_else(|| OAuthError {
+        exit: Exit::Error,
+        message: "Target.createTarget returned no targetId".into(),
+    })?;
+    let result = run(cdp, id);
+    let _ = cdp.call("Target.closeTarget", json!({ "targetId": id }), None);
+    result
+}
+
+#[cfg(target_os = "wasi")]
+pub(crate) fn capture_redirect(
+    cdp: &mut Cdp,
+    authorize_url: &str,
+    redirect_uri: &str,
+    timeout: Duration,
+    err: &mut dyn Write,
+) -> Result<zeroize::Zeroizing<String>, OAuthError> {
+    with_sign_in_tab(cdp, None, |cdp, target| {
+        let pattern = Pattern::request(redirect_pattern(redirect_uri));
+        let mut interception =
+            Interception::attach(cdp, target, &[pattern]).map_err(map_cdp_error)?;
+        let session = interception.session_id().to_string();
+        interception
+            .notify(
+                "Page.navigate",
+                json!({ "url": authorize_url }),
+                Some(&session),
+            )
+            .map_err(map_cdp_error)?;
+        let _ = writeln!(err, "jerk: sign-in opened in browser");
+        let deadline = Instant::now() + timeout;
+        loop {
+            let paused = interception
+                .next(remaining_timeout(deadline)?)
+                .map_err(map_cdp_error)?
+                .ok_or_else(timeout_err)?;
+            let url = zeroize::Zeroizing::new(paused.full_url());
+            if !paused.is_response()
+                && paused.method == "GET"
+                && !url.contains(['\r', '\n'])
+                && capture::verify_redirect_uri(&url, redirect_uri, None).is_ok()
+            {
+                interception
+                    .decide(&paused, &Decision::Fulfill(Fulfill::signed_in()))
+                    .map_err(map_cdp_error)?;
+                return Ok(url);
+            }
+            interception
+                .decide(&paused, &Decision::Fail(fetch::ErrorReason::Aborted))
+                .map_err(map_cdp_error)?;
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

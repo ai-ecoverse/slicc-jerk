@@ -36,6 +36,9 @@ Options:
   -h, --help       show this help
   -V, --version    show the version
 
+In seven, fastly create [--name N] opens Fastly SSO in the selected browser
+(default token name: sso) and returns the Fastly CLI exit code.
+
 Exit codes: 0 ok, 1 error, 2 usage, 3 sign-in needed, 4 not available here, 5 unsupported
 ";
 
@@ -671,6 +674,10 @@ fn kernel_verb(
         }
         "create" if entry.oauth_config.is_some() && !entry.id.starts_with("mcp:") => {
             dispatch::create(entry, args, ctx, io)
+        }
+        #[cfg(target_os = "wasi")]
+        "create" if entry.provider.kernel_login.is_some() => {
+            crate::kernel::cli_login::create(entry, args, ctx, io)
         }
         "create" => crate::kernel::create(entry, args, sealed, ctx.sleep, io),
         "drop" => {

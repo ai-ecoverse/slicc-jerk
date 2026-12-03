@@ -4,6 +4,8 @@ use crate::exit::Exit;
 use crate::sealed::{PollResult, Sealed, SealedError};
 use serde_json::{json, Value};
 
+#[cfg(target_os = "wasi")]
+pub mod cli_login;
 pub mod listing;
 pub mod oauth_managed;
 pub mod oauth_protocol;

@@ -146,9 +146,21 @@ impl<'de> Deserialize<'de> for VerbChain {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliLogin {
+    pub args: Vec<String>,
+    pub remove_env: Vec<String>,
+    pub authorize_prefix: String,
+    pub redirect_uri: String,
+    pub requires_cli: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_login: Option<CliLogin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -582,6 +594,9 @@ pub fn validate(id: &str, provider: &Provider, source: &Source) -> Vec<Problem> 
         messages.push(format!(
             "{id} is a jerk command, so no provider can use it as its id"
         ));
+    }
+    if provider.kernel_login.is_some() && source.layer != Layer::BuiltIn {
+        messages.push("kernel_login is only supported for built-in CLIs".to_string());
     }
     if provider.locked && source.layer != Layer::System {
         messages.push("locked only applies in system files".to_string());

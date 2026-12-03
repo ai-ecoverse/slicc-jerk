@@ -2,20 +2,20 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 class ProcessIO {
-  constructor(ctx, request) {
+  constructor(ctx, request, login = false) {
     this.ctx = ctx;
     const env = { ...ctx.env };
     for (const name of request.remove_env) delete env[name];
     this.child = ctx.spawn({
       argv: request.argv,
       env,
-      stdin: request.input === null ? (request.interactive ? 'inherit' : 'null') : 'pipe',
+      stdin: login || request.input != null ? 'pipe' : request.interactive ? 'inherit' : 'null',
       stdout: 'pipe',
-      stderr: 'pipe',
+      stderr: login ? 'inherit' : 'pipe',
     });
     this.pending = new Map();
     this.output = { stdout: [], stderr: [] };
-    this.input = request.input === null ? null : encoder.encode(request.input);
+    this.input = request.input == null ? null : encoder.encode(request.input);
     this.written = 0;
     this.total = 0;
     this.status = 1;
@@ -37,6 +37,10 @@ class ProcessIO {
       this.ctx.syscall({ op: 'fd-close', fd });
     } catch {}
   }
+  closeInput() {
+    this.close(this.child.stdin);
+    delete this.child.stdin;
+  }
   complete(id) {
     const kind = this.pending.get(id);
     this.pending.delete(id);
@@ -48,7 +52,7 @@ class ProcessIO {
     } else if (kind === 'input') {
       this.written += result.value;
       if (this.written < this.input.length) this.write();
-      else this.close(this.child.stdin);
+      else this.closeInput();
     } else if (result.value.length) {
       this.total += result.value.length;
       if (this.total > 8 * 1024 * 1024) throw new Error('provider output exceeds 8 MiB');
@@ -59,7 +63,7 @@ class ProcessIO {
   run(timeout) {
     try {
       this.read('stdout');
-      this.read('stderr');
+      if (this.child.stderr !== undefined) this.read('stderr');
       this.submit({ op: 'proc-wait', pid: this.child.pid, nohang: false }, 'wait');
       if (this.input !== null) this.write();
       const deadline = Date.now() + (timeout ?? 600000);
@@ -77,10 +81,10 @@ class ProcessIO {
       this.cleanup();
     }
   }
-  cleanup() {
+  cleanup(abort = false) {
     this.input?.fill(0);
     for (const id of this.pending.keys()) this.ctx.async.cancel(id);
-    if (this.pending.size) {
+    if (abort || this.pending.size) {
       try {
         this.ctx.kill(this.child.pid, 9);
         this.ctx.wait(this.child.pid);
@@ -110,8 +114,46 @@ function text(parts) {
 
 export function createImports(ctx) {
   let reply = new Uint8Array();
+  let login;
+  const memory = (ptr, len) => new Uint8Array(ctx.memory().buffer, ptr, len);
   return {
     jerk_process: {
+      start(ptr, len) {
+        try {
+          login = new ProcessIO(ctx, JSON.parse(decoder.decode(memory(ptr, len))), true);
+          return 0;
+        } catch {
+          return 1;
+        }
+      },
+      read(ptr, len, timeoutMs) {
+        try {
+          const fd = login.child.stdout;
+          const ready = ctx.syscall({ op: 'fd-select', read: [fd], write: [], timeoutMs });
+          if (!ready.read.length) return -2;
+          const bytes = ctx.syscall({ op: 'fd-read', fd, max: len });
+          memory(ptr, len).set(bytes);
+          return bytes.length;
+        } catch {
+          return -1;
+        }
+      },
+      finish(ptr, len) {
+        try {
+          if (len) login.input = memory(ptr, len).slice();
+          else login.closeInput();
+          reply = encoder.encode(JSON.stringify(login.run(30000)));
+        } catch {
+          reply = encoder.encode(JSON.stringify({ error: 'provider login I/O failed' }));
+        } finally {
+          login = undefined;
+        }
+        return reply.length;
+      },
+      abort() {
+        login?.cleanup(true);
+        login = undefined;
+      },
       run(ptr, len) {
         try {
           const request = JSON.parse(decoder.decode(new Uint8Array(ctx.memory().buffer, ptr, len)));
