@@ -39,7 +39,7 @@ test('CI runs on pull requests, the merge queue and main, cancelling only supers
   );
   assert.ok(
     ci.includes(
-      "\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
+      "\nconcurrency:\n  group: ci-${{ github.event.pull_request.number || github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
     )
   );
   assert.doesNotMatch(ci, /workflow_dispatch|schedule:|workflow_run|workflow_call/);
