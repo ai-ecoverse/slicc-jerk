@@ -9,7 +9,12 @@ class ProcessIO {
     this.child = ctx.spawn({
       argv: request.argv,
       env,
-      stdin: login || request.input != null ? 'pipe' : request.interactive ? 'inherit' : 'null',
+      stdin:
+        request.pipe_input || request.input != null
+          ? 'pipe'
+          : request.interactive
+            ? 'inherit'
+            : 'null',
       stdout: 'pipe',
       stderr: login ? 'inherit' : 'pipe',
     });
@@ -138,11 +143,11 @@ export function createImports(ctx) {
           return -1;
         }
       },
-      finish(ptr, len) {
+      finish(ptr, len, timeoutMs) {
         try {
           if (len) login.input = memory(ptr, len).slice();
-          else login.closeInput();
-          reply = encoder.encode(JSON.stringify(login.run(30000)));
+          else if (login.child.stdin !== undefined) login.closeInput();
+          reply = encoder.encode(JSON.stringify(login.run(timeoutMs)));
         } catch {
           reply = encoder.encode(JSON.stringify({ error: 'provider login I/O failed' }));
         } finally {

@@ -82,17 +82,22 @@ pub fn run(
         None
     };
 
-    let outcome = with_sign_in_tab(cdp, browser_context.as_deref(), |cdp, target| {
-        run_in_target(
-            cdp,
-            target,
-            &config,
-            &authorize_url,
-            timeout_ms,
-            err,
-            cors_origins,
-        )
-    });
+    let outcome = with_sign_in_tab(
+        cdp,
+        "about:blank",
+        browser_context.as_deref(),
+        |cdp, target| {
+            run_in_target(
+                cdp,
+                target,
+                &config,
+                &authorize_url,
+                timeout_ms,
+                err,
+                cors_origins,
+            )
+        },
+    );
     if let Some(ctx_id) = &browser_context {
         let _ = cdp.call(
             "Target.disposeBrowserContext",
@@ -195,12 +200,13 @@ pub fn run(
     )
 }
 
-fn with_sign_in_tab<T>(
+pub(crate) fn with_sign_in_tab<T>(
     cdp: &mut Cdp,
+    url: &str,
     context: Option<&str>,
     run: impl FnOnce(&mut Cdp, &str) -> Result<T, OAuthError>,
 ) -> Result<T, OAuthError> {
-    let mut params = json!({ "url": "about:blank" });
+    let mut params = json!({ "url": url });
     if let Some(id) = context {
         params["browserContextId"] = json!(id);
     }
@@ -224,7 +230,7 @@ pub(crate) fn capture_redirect(
     timeout: Duration,
     err: &mut dyn Write,
 ) -> Result<zeroize::Zeroizing<String>, OAuthError> {
-    with_sign_in_tab(cdp, None, |cdp, target| {
+    with_sign_in_tab(cdp, "about:blank", None, |cdp, target| {
         let pattern = Pattern::request(redirect_pattern(redirect_uri));
         let mut interception =
             Interception::attach(cdp, target, &[pattern]).map_err(map_cdp_error)?;

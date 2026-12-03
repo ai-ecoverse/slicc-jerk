@@ -146,14 +146,25 @@ impl<'de> Deserialize<'de> for VerbChain {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginMode {
+    Redirect,
+    Device,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CliLogin {
+    pub mode: LoginMode,
     pub args: Vec<String>,
-    pub remove_env: Vec<String>,
     pub authorize_prefix: String,
-    pub redirect_uri: String,
-    pub requires_cli: String,
+    pub redirect_uri: Option<String>,
+    pub requires_cli: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_env: Vec<String>,
+    pub url_timeout: Option<String>,
+    pub timeout: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -595,8 +606,8 @@ pub fn validate(id: &str, provider: &Provider, source: &Source) -> Vec<Problem> 
             "{id} is a jerk command, so no provider can use it as its id"
         ));
     }
-    if provider.kernel_login.is_some() && source.layer != Layer::BuiltIn {
-        messages.push("kernel_login is only supported for built-in CLIs".to_string());
+    if let Some(login) = &provider.kernel_login {
+        validate_login(login, provider, is_mcp, &mut messages);
     }
     if provider.locked && source.layer != Layer::System {
         messages.push("locked only applies in system files".to_string());
@@ -881,6 +892,15 @@ fn validate_verb(
             texts.push(expiry);
         }
     }
+    validate_templates(&label, texts, provider, messages);
+}
+
+fn validate_templates<'a>(
+    label: &str,
+    texts: impl IntoIterator<Item = &'a str>,
+    provider: &Provider,
+    messages: &mut Vec<String>,
+) {
     for text in texts {
         match placeholders(text) {
             Ok(names) => {
@@ -892,6 +912,67 @@ fn validate_verb(
                 }
             }
             Err(e) => messages.push(format!("{label}: {e} in {text:?}")),
+        }
+    }
+}
+
+fn validate_login(login: &CliLogin, provider: &Provider, is_mcp: bool, messages: &mut Vec<String>) {
+    if provider.requires.as_deref().is_none_or(str::is_empty)
+        || provider.oauth.is_some()
+        || is_mcp
+        || provider.kind.as_deref() == Some("mcp")
+    {
+        messages.push(
+            "kernel_login needs a CLI provider with requires and without an oauth block".into(),
+        );
+    }
+    validate_templates(
+        "kernel_login.args",
+        login.args.iter().map(String::as_str),
+        provider,
+        messages,
+    );
+    if !login.remove_env.iter().all(|name| valid_env(name)) {
+        messages.push("kernel_login.remove_env needs environment variable names".into());
+    }
+    let literal_url = |s: &str| {
+        url::Url::parse(s).ok().filter(|u| {
+            u.as_str() == s
+                && u.has_host()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && !s.contains(['?', '#', '*', '{', '}', '@', '\\'])
+        })
+    };
+    if literal_url(&login.authorize_prefix).is_none_or(|u| u.scheme() != "https") {
+        messages.push("kernel_login.authorize_prefix needs a literal HTTPS URL including the slash after the host".into());
+    }
+    match (login.mode, login.redirect_uri.as_deref()) {
+        (LoginMode::Device, Some(_)) => {
+            messages.push("kernel_login.redirect_uri is not used in device mode".into())
+        }
+        (LoginMode::Redirect, uri)
+            if uri.and_then(literal_url).is_none_or(|u| {
+                !matches!(u.scheme(), "http" | "https")
+                    || !u
+                        .host_str()
+                        .is_some_and(jerk_oauth::config::is_loopback_host)
+            }) =>
+        {
+            messages.push("kernel_login.redirect_uri needs an exact loopback callback URL".into())
+        }
+        _ => {}
+    }
+    for (name, value) in [
+        ("url_timeout", &login.url_timeout),
+        ("timeout", &login.timeout),
+    ] {
+        if value.as_deref().is_some_and(|s| {
+            parse_duration(s).is_none_or(|d| !(1..=3_600_000).contains(&d.as_millis()))
+        }) {
+            messages.push(format!(
+                "kernel_login.{name} must be a duration between 1ms and 1h"
+            ));
         }
     }
 }

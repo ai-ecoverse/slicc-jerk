@@ -160,7 +160,7 @@ Providers are TOML tables in layers, from lowest to highest priority. A provider
 
 | layer | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| built-in | compiled into jerk | same | same |
+| built-in | [providers.toml](crates/jerk-core/providers.toml), compiled into jerk | same | same |
 | system | `/Library/Application Support/slicc-jerk/providers.d/*.toml` | `/etc/slicc-jerk/providers.d/*.toml` | `%ProgramData%\slicc-jerk\providers.d\*.toml` |
 | user | `$XDG_CONFIG_HOME/slicc-jerk/providers.toml`, default `~/.config/slicc-jerk/providers.toml` | same | `%APPDATA%\slicc-jerk\providers.toml` |
 | explicit | `--config <file>` or `SLICC_JERK_CONFIG` | same | same |
@@ -194,6 +194,7 @@ Commands are argument lists, never shell strings, and the CLI runs without the p
 | `domains` | the hosts the token is for (used for fnox proxy rules) |
 | `requires` | the CLI that must be on `PATH` |
 | `params` | template defaults, overridable with `-p` |
+| `kernel_login` | in seven, run the local CLI and open its sign-in page (see below); native `create` is unchanged |
 | `max_age` | expiry to assume when the CLI doesn't report one, such as `50m` |
 | `store` | `keyring` (default) or `file`, for grants jerk keeps itself; `SLICC_JERK_STORE` sets the default |
 | `lease_via` | `get` (default) or `create`, to mint a fresh token per fnox lease |
@@ -222,6 +223,28 @@ Commands are argument lists, never shell strings, and the CLI runs without the p
 | `at_file` | param names a `run` step passes as `@<path>` to a private file holding the value, removed when the step ends; an empty value, or one already starting with `@`, is passed as it is, except that a `@` value is refused over the link. On macOS and Linux the step fails if the state directory is a symlink, isn't yours, or is group- or world-writable, and on Windows if a `.cmd` or `.bat` launcher can't take the file's path. jerk says so on stderr when a later step wins |
 
 </details>
+
+### Let the provider CLI own the browser login in seven
+
+Any CLI provider can define `[providers.<id>.kernel_login]` in the same TOML file as its `get` and native `create` commands. In seven this runs the program named by `requires`, opens the URL it prints, and returns its exit code. The CLI does the exchange and stores and refreshes its credentials. Use this **instead of** an `[oauth]` block, not alongside one.
+
+For a CLI like Fastly that accepts the whole loopback redirect on stdin:
+
+```toml
+[providers.fastly.kernel_login]
+mode = "redirect"
+args = ["auth", "login", "--sso", "--token", "{name}"]
+authorize_prefix = "https://accounts.fastly.com/"
+redirect_uri = "http://localhost:8080/callback"
+remove_env = ["FASTLY_DEBUG_MODE"]
+requires_cli = "@ai-ecoverse/wasi-fastly 17.2.0-2 or later"
+```
+
+The [complete Fastly definition](crates/jerk-core/providers.toml) sets `params.name = "sso"`; `--name` overrides it. `args` uses the usual provider placeholders. `authorize_prefix` must be a literal HTTPS URL with a slash after its host. The CLI must print the matching URL on its own stdout line (indentation is fine). In `redirect` mode, jerk intercepts a GET to the exact configured loopback scheme, host, port and path in the new tab. Only the CLI’s piped stdin gets the full redirect and newline. No sealing, printing or exchange by jerk.
+
+For a CLI that prints a verification URL and waits for device approval, use `mode = "device"` and **omit** `redirect_uri`. Jerk opens the URL and waits for the CLI, without intercepting a callback or sending any input. In both modes it closes only the tab it created. `url_timeout` (default `30s`) bounds the wait for the URL; `timeout` (default `2m`) bounds each subsequent sign-in phase. Both accept durations from `1ms` to `1h`.
+
+Only configure trusted CLIs whose login command does **not** print tokens or echo private stdin: other output is forwarded. `remove_env` optionally strips additional variables such as debug settings; provider token variables are always removed. `requires_cli` is an optional install/version hint if the command is missing or never prints the URL. The CLI must support its declared mode; a listener-only CLI cannot receive a redirect through stdin.
 
 ### An OAuth provider
 
@@ -384,7 +407,7 @@ The npm package also carries `bin/jerk.wasm`, a `wasm32-wasip1` build that seven
 
 - **`jerk list`** ships the native built-in catalog, shows which provider CLIs are on the kernel's PATH, and includes configured OAuth providers. Linked-machine availability is retained as separate `host:<device>` rows, even when the kernel catalog has the same provider name.
 - **`get`** prints only the placeholder, including with `--reveal`. CLI providers prefer the first nonempty environment value, then a live vault record, then an available kernel CLI; raw values are sealed before output. Existing vault-backed OAuth sign-ins remain usable without a local grant file. Environment placeholders keep priority; unconfirmed legacy placeholders remain usable without a vault, while known managed references still require authoritative status. Nonstandard placeholder formats are accepted only when the vault confirms the value for that name. Managed OAuth records are checked against the vault on every get: due tokens refresh within five minutes of expiry, and `get --refresh` forces a vault refresh without revealing either token. A selected unmanaged environment value cannot refresh a different record. Managed `--json` adds authoritative `expires_at` (Unix seconds or `null`), `state: "ready"` and `refreshable`. Lock, removal, invalid grant, transport failure and malformed managed replies never fall back to a cached token or provider CLI. Client-credentials `get` still seals before caching or reminting a token. **`drop`** removes the managed access record and its private linked grant; legacy drop requests unseal. Local references are removed only after confirmed success.
-- **OAuth `create`** runs configured loopback, auto, device and intercept flows inside the kernel. Loopback and auto capture the browser's redirect over CDP instead of listening on sandbox loopback: the browser's `127.0.0.1` is the user's machine. The registered redirect URI is unchanged, PKCE and state are checked, and only the new sign-in tab is closed. JSON callback POSTs (including AEM-style `authToken`) and their CORS preflights are intercepted; only the configured callback path and allowed origins are accepted, and invalid or oversized callbacks are blocked. Device flow uses HTTP and prints its verification URL and code; no browser is required. HTTP(S) goes through the kernel's outbound fetch proxy (`https_proxy`), with credential redirects refused. Kernel OAuth creation uses the OAuth flow even when a CLI minting step is configured, so CLI output cannot bypass sealing. Other than the built-in Fastly login below, non-OAuth and MCP `create` use the linked machine/bios.
+- **OAuth `create`** runs configured loopback, auto, device and intercept flows inside the kernel. Loopback and auto capture the browser's redirect over CDP instead of listening on sandbox loopback: the browser's `127.0.0.1` is the user's machine. The registered redirect URI is unchanged, PKCE and state are checked, and only the new sign-in tab is closed. JSON callback POSTs (including AEM-style `authToken`) and their CORS preflights are intercepted; only the configured callback path and allowed origins are accepted, and invalid or oversized callbacks are blocked. Device flow uses HTTP and prints its verification URL and code; no browser is required. HTTP(S) goes through the kernel's outbound fetch proxy (`https_proxy`), with credential redirects refused. Kernel OAuth creation uses the OAuth flow even when a CLI minting step is configured, so CLI output cannot bypass sealing. CLI providers with `kernel_login` use their own CLI locally; other non-OAuth and MCP `create` commands use the linked machine/bios.
 - **`fastly create [--name N] [--cdp URL]`** needs `@ai-ecoverse/wasi-fastly` 17.2.0-2 or later ([homescoop #2353](https://github.com/ai-ecoverse/homescoop/pull/2353)). It runs `fastly auth login --sso --token N` locally (`N` defaults to `sso`). Sign in in the tab jerk opens. Jerk answers the `http://localhost:8080/callback` request with a signed-in page, closes the tab and writes the full redirect only to the waiting CLI’s stdin. There is nothing to copy or paste. Fastly checks the code with its own PKCE verifier, exchanges it, and stores and renews the token in its config. Jerk does not seal the redirect or register a vault grant. `get` retains the normal env/vault/CLI order; an existing vault placeholder is not rotated by Fastly. Seven’s `drop --yes` removes the vault record; use `fastly profile delete N` to forget the CLI profile.
 - **OAuth storage** atomically hands standard public-client code/PKCE/device access and refresh tokens, expiry and resolved OAuth metadata to the vault. The vault owns refresh, rotation and provider egress; the kernel stores only a provider/account/name/placeholder reference, never a refresh token, client secret or OAuth configuration. Missing refresh tokens create managed access-only records; unknown expiry is `null`, not a promise of perpetual validity. `get --refresh` fails when there is no usable refresh source. The vault preserves placeholders across rotation and same-identity reauthentication and enforces ownership and immutable endpoint/client binding. Old kernel sign-ins discarded their refresh tokens and need one reauthentication. Implicit and captured-field sign-ins retain their access-only path; captured fields cannot accompany managed refresh. Confidential interactive sign-ins remain access-only and warn before sign-in: v1 supports public `authMethod = "none"`, not confidential refresh, Basic authentication, private-key JWT or custom refresh templates. Client-credentials reminting is unchanged. Kernel `refresh_env` cannot mint outside the vault; use `create` instead. `store = "file"` never opts into plaintext kernel grants.
 - **`mcp:<server>` and `mcp:url:<url>`** sign in from Settings › MCP servers, where the token is sealed, and every hint in seven says so. MCP grants remain Settings-managed rather than using local kernel OAuth: `create` asks the linked machine's jerk, and without a linked slicc CLI it exits 4 and names Settings. `get` prints the placeholder of the sealed record, and exits 3 when there is none. Like mcpcat, this jerk finds `mcp.json` through `PI_MCP_CONFIG`, then `PI_CODING_AGENT_DIR` or `PI_AGENT_DIR`; otherwise root reads `/etc/slicc/agent/mcp.json`, the file Settings writes, and any other user `~/.pi/agent/mcp.json`.

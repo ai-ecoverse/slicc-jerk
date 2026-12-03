@@ -36,8 +36,8 @@ Options:
   -h, --help       show this help
   -V, --version    show the version
 
-In seven, fastly create [--name N] opens Fastly SSO in the selected browser
-(default token name: sso) and returns the Fastly CLI exit code.
+In seven, a CLI provider with [kernel_login] opens its sign-in page in the
+selected browser and returns the CLI exit code. See jerk config show <provider>.
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 sign-in needed, 4 not available here, 5 unsupported
 ";

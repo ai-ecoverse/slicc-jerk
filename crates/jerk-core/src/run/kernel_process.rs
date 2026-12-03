@@ -2,7 +2,7 @@ use super::{Opts, Outcome, Process, Runner};
 use serde_json::json;
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 #[link(wasm_import_module = "jerk_process")]
@@ -11,7 +11,7 @@ extern "C" {
     fn take(ptr: *mut u8, len: usize) -> u32;
     fn start(ptr: *const u8, len: usize) -> u32;
     fn read(ptr: *mut u8, len: usize, timeout_ms: u32) -> i32;
-    fn finish(ptr: *const u8, len: usize) -> usize;
+    fn finish(ptr: *const u8, len: usize, timeout_ms: u32) -> usize;
     fn abort();
 }
 
@@ -20,13 +20,32 @@ pub(crate) struct PipedLogin {
 }
 
 impl PipedLogin {
-    pub fn start(argv: &[String], remove_env: &[String], deadline: Instant) -> Option<Self> {
-        let request = json!({ "argv": argv, "remove_env": remove_env }).to_string();
+    pub fn start(
+        argv: &[String],
+        remove_env: &[String],
+        pipe_input: bool,
+        deadline: Instant,
+    ) -> Option<Self> {
+        let request =
+            json!({ "argv": argv, "remove_env": remove_env, "pipe_input": pipe_input }).to_string();
         (unsafe { start(request.as_ptr(), request.len()) } == 0).then(|| Self { deadline })
     }
 
-    pub fn finish(self, input: &str) -> Outcome {
-        response(unsafe { finish(input.as_ptr(), input.len()) })
+    pub fn finish(self, input: &str, timeout: Duration) -> Outcome {
+        response(unsafe { finish(input.as_ptr(), input.len(), timeout.as_millis() as u32) })
+    }
+
+    pub fn wait(mut self, out: &mut dyn io::Write, timeout: Duration) -> Outcome {
+        self.deadline = Instant::now() + timeout;
+        if let Err(e) = io::copy(&mut self, out) {
+            return if e.kind() == io::ErrorKind::TimedOut {
+                Outcome::TimedOut
+            } else {
+                Outcome::Failed(e.to_string())
+            };
+        }
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        self.finish("", remaining)
     }
 }
 
