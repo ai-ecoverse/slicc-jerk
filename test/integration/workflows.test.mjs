@@ -35,7 +35,9 @@ test('ci.yml is the one workflow, and the only caller of pipeline.yml at the dev
 
 test('CI runs on pull requests, the merge queue and main, cancelling only superseded pull request runs', () => {
   assert.ok(
-    ci.includes('\non:\n  pull_request:\n  merge_group:\n  push:\n    branches: [main]\n\n')
+    ci.includes(
+      '\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  merge_group:\n  push:\n    branches: [main]\n\n'
+    )
   );
   assert.ok(
     ci.includes(
