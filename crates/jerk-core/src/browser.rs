@@ -111,7 +111,7 @@ impl Browser for CdpBrowser {
         let mut cdp = open_cdp(&self.found).map_err(failed)?;
         cdp.call(
             "Target.createTarget",
-            serde_json::json!({ "url": url }),
+            serde_json::json!({ "url": url, "background": false }),
             None,
         )
         .map_err(failed)?;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import { stubCdp } from './cdp-stub.mjs';
+import { createdTargets, stubCdp } from './cdp-stub.mjs';
 import { sandbox, wasm } from './helpers.mjs';
 import { callback, fake, placeholder, refresh, seven } from './kernel-oauth-harness.mjs';
 
@@ -66,6 +66,9 @@ for (const provider of ['aem', 'linkedin']) {
         const res = await run('create', ...params);
         assert.equal(res.status, 0, res.stderr);
         assert.equal(res.stdout, provider + ': signed in\n');
+        assert.deepEqual(createdTargets(browser.log()), [
+          { url: 'about:blank', background: false },
+        ]);
         assert.equal(
           requests.some((req) => req.kind === 'oauth' || req.jop === 'create'),
           false

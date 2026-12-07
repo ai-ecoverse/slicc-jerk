@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { stubCdp } from './cdp-stub.mjs';
+import { createdTargets, stubCdp } from './cdp-stub.mjs';
 import { sandbox } from './helpers.mjs';
 
 const token = 'xoxc-FAKESESSIONTOKEN1234';
@@ -95,6 +95,7 @@ test('slack create captures the token and d cookie for one workspace', async () 
     assert.doesNotMatch(created.stdout + created.stderr, /xoxc-FAKE|xoxd-FAKE/);
     assert.match(cdp.log(), /https:\/\/app\.slack\.com\/client\/T123/);
     assert.match(cdp.log(), /"requestStage":"Request"/);
+    assert.deepEqual(createdTargets(cdp.log()), [{ url: 'about:blank', background: false }]);
 
     const second = await sb.jerkAsync(
       ['slack', 'create', '--force', '--cdp', other.wsUrl, '-p', 'workspace=E999'],

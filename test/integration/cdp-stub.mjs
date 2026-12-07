@@ -16,6 +16,15 @@ export function listen(handler) {
   });
 }
 
+export function createdTargets(log) {
+  return log
+    .split('\n')
+    .filter((line) => line.startsWith('>> '))
+    .map((line) => JSON.parse(line.slice(3)))
+    .filter((msg) => msg.method === 'Target.createTarget')
+    .map((msg) => msg.params);
+}
+
 export function stubCdp({ paused = [], navigated = () => [] }) {
   return new Promise((resolve, reject) => {
     const sockets = new Set();
@@ -191,6 +200,7 @@ export function stubBrowser({ pages = [], cookies = [], storage = {} }) {
       setCookies: [],
       storage: structuredClone(storage),
       calls: [],
+      created: [],
       navigations: [],
       redirects: {},
       scripted: {},
@@ -268,6 +278,7 @@ export function stubBrowser({ pages = [], cookies = [], storage = {} }) {
             return reply({ targetInfo: found ? targetInfo(found) : { targetId: params.targetId } });
           }
           case 'Target.createTarget': {
+            state.created.push(params);
             const created = { targetId: `NEW${nextTarget++}`, type: 'page', url: 'about:blank' };
             state.pages.push(created);
             return reply({ targetId: created.targetId });

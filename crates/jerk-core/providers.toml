@@ -299,7 +299,7 @@ authorize_url = "https://{login_host}/login/{org}/{site}/main?client_id={client_
 client_id = "aem-cli"
 redirect_uri = "http://localhost:56122/.aem/cli/login/ack"
 capture = { at = "callback", from = "body", param = "authToken" }
-timeout = "5m"
+timeout = "10m"
 
 [providers.linkedin]
 name = "LinkedIn"
