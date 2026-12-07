@@ -290,6 +290,11 @@ test('loopback create signs in with --cdp and says so', async () => {
       `jerk: opened the sign-in page in the CDP browser http://localhost:${a.port}/json/version \\(via --cdp\\)\\n`
     )
   );
+  assert.ok(a.state.created.length > 0);
+  assert.deepEqual(
+    a.state.created.map((params) => params.background),
+    a.state.created.map(() => false)
+  );
   assert.match(
     created.stderr,
     new RegExp(`waiting up to 10s for the sign-in to redirect to http://127.0.0.1:${port}/cb\\n`)

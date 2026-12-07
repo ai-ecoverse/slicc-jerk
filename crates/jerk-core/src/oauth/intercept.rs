@@ -206,7 +206,7 @@ pub(crate) fn with_sign_in_tab<T>(
     context: Option<&str>,
     run: impl FnOnce(&mut Cdp, &str) -> Result<T, OAuthError>,
 ) -> Result<T, OAuthError> {
-    let mut params = json!({ "url": url });
+    let mut params = json!({ "url": url, "background": false });
     if let Some(id) = context {
         params["browserContextId"] = json!(id);
     }

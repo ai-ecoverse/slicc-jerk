@@ -18,7 +18,11 @@ impl Browser for KernelOAuthHost {
         let endpoint =
             std::env::var("SLICC_CDP_URL").map_err(|_| "SLICC_CDP_URL is not set".to_string())?;
         let mut cdp = cdp_client::cdp::Cdp::connect(&endpoint)?;
-        cdp.call("Target.createTarget", json!({"url": url}), None)?;
+        cdp.call(
+            "Target.createTarget",
+            json!({"url": url, "background": false}),
+            None,
+        )?;
         Ok(())
     }
 }
