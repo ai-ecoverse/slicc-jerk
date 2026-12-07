@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { sandbox } from './helpers.mjs';
 
@@ -113,4 +115,53 @@ test('config show aem keeps oauth capture and shows the aem-ext create step', ()
   assert.match(shown.stdout, /requires = "aem-ext"/);
   assert.match(shown.stdout, /from = "body"/);
   assert.match(shown.stdout, /param = "authToken"/);
+});
+
+test('oauth create registers a localhost redirect, which aem-cli requires', {
+  skip: process.platform === 'win32' && 'the system browser is rundll32',
+}, async () => {
+  const sb = sandbox();
+  const seen = join(sb.dir, 'authorize-url');
+  const ack = join(sb.dir, 'ack.js');
+  writeFileSync(
+    ack,
+    `const u = new URL(process.argv[2]);
+require('node:fs').writeFileSync(${JSON.stringify(seen)}, u.href);
+const back = new URL(u.searchParams.get('redirect_uri'));
+const body = JSON.stringify({ state: u.searchParams.get('state'), siteToken: 'hlxtst_FAKE', authToken: ${JSON.stringify(KEY)} });
+const req = require('node:http').request({ host: '127.0.0.1', port: Number(back.port), path: back.pathname, method: 'POST', headers: { Host: back.host, Origin: 'https://admin.hlx.page', 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } });
+req.on('error', () => {});
+req.end(body);`
+  );
+  const browser = `require('node:child_process').spawn(process.execPath, [${JSON.stringify(ack)}, args[0]], { detached: true, stdio: 'ignore' }).unref();`;
+  sb.script('open', browser);
+  sb.script('xdg-open', browser);
+  const env = { SLICC_JERK_STORE: 'file' };
+  const created = await sb.jerkAsync(['aem', 'create', '-p', 'org=acme', '-p', 'site=www'], env);
+  assert.equal(created.status, 0, created.stderr);
+  assert.equal(created.stdout, 'aem: signed in\n');
+  const authorize = new URL(readFileSync(seen, 'utf8'));
+  assert.equal(authorize.origin + authorize.pathname, 'https://admin.hlx.page/login/acme/www/main');
+  assert.equal(authorize.searchParams.get('client_id'), 'aem-cli');
+  const redirect = new URL(authorize.searchParams.get('redirect_uri'));
+  assert.equal(redirect.hostname, 'localhost');
+  assert.equal(redirect.pathname, '/.aem/cli/login/ack');
+  const got = await sb.jerkAsync(['aem', 'get', '--reveal'], env);
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, `${KEY}\n`);
+  assert.doesNotMatch(created.stdout + created.stderr, /hlxtst_FAKE/);
+});
+
+test('aem tokens reach both admin.hlx.page and api.aem.live through the fnox proxy', () => {
+  const sb = sandbox();
+  const shown = sb.jerk(['config', 'fnox', '--proxy', 'aem']);
+  assert.equal(shown.status, 0, shown.stderr);
+  for (const domain of ['api.aem.live', 'admin.hlx.page']) {
+    assert.match(
+      shown.stdout,
+      new RegExp(
+        `secret = "AEM_TOKEN"\\ndomain = "${domain.replaceAll('.', '\\.')}"\\nheader = "authorization"`
+      )
+    );
+  }
 });
