@@ -259,9 +259,9 @@ client_secret = "{client_secret}"
 scope = "{scope}"
 
 [providers.aem]
-name = "AEM Admin (aem-ext, api.aem.live)"
+name = "AEM Admin (aem-ext, admin.hlx.page, api.aem.live)"
 env = ["AEM_TOKEN", "AEM_API_KEY"]
-domains = ["api.aem.live"]
+domains = ["api.aem.live", "admin.hlx.page"]
 params = { org = "", site = "", login_host = "admin.hlx.page", description = "jerk", roles = "admin" }
 cors_origins = [
   "https://admin.hlx.page",
@@ -297,7 +297,7 @@ mode = "loopback"
 flow = "implicit"
 authorize_url = "https://{login_host}/login/{org}/{site}/main?client_id={client_id}&redirect_uri={redirect_uri}&state={state}&selectAccount=true"
 client_id = "aem-cli"
-redirect_uri = "http://127.0.0.1:56122/.aem/cli/login/ack"
+redirect_uri = "http://localhost:56122/.aem/cli/login/ack"
 capture = { at = "callback", from = "body", param = "authToken" }
 timeout = "5m"
 

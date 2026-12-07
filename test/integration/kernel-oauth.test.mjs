@@ -53,7 +53,7 @@ for (const provider of ['aem', 'linkedin']) {
           ];
         },
       });
-      const { kernel, run, posts, requests } = await seven('intercept', {
+      const { kernel, run, posts, requests, seals } = await seven('intercept', {
         provider,
         browser,
         config: configured ? shown.stdout : undefined,
@@ -74,7 +74,20 @@ for (const provider of ['aem', 'linkedin']) {
           const form = new URLSearchParams(posts[0].body);
           assert.equal(form.get('client_id'), 'fake-client');
           assert.equal(form.get('client_secret'), 'fake-secret');
-        } else assert.match(browser.log(), /fake-org\/fake-site/);
+        } else {
+          assert.match(browser.log(), /fake-org\/fake-site/);
+          assert.match(
+            browser.log(),
+            /redirect_uri=http%3A%2F%2Flocalhost%3A56122%2F\.aem%2Fcli%2Flogin%2Fack/
+          );
+          assert.deepEqual(
+            seals.map((req) => [req.op, req.name, req.value]),
+            [['seal', 'AEM_TOKEN', fake]]
+          );
+          const got = await run('get', '--reveal', '-p', 'org=fake-org', '-p', 'site=fake-site');
+          assert.equal(got.status, 0, got.stderr);
+          assert.equal(got.stdout, `${placeholder}\n`);
+        }
       } finally {
         kernel.terminate();
         await browser.close();
