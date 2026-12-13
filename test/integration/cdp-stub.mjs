@@ -96,6 +96,16 @@ export function stubCdp({ paused = [], navigated = () => [] }) {
             send({ id, result: { sessionId: sid } });
           } else if (method === 'Target.setDiscoverTargets') {
             send({ id, result: {} });
+          } else if (method === 'Page.getFrameTree') {
+            send({
+              id,
+              result: {
+                frameTree: {
+                  frame: { id: 'F1', loaderId: 'L1', url: 'about:blank', securityOrigin: '://' },
+                },
+              },
+              sessionId,
+            });
           } else if (method === 'Page.navigate') {
             send({ id, result: { frameId: 'F1' }, sessionId });
             navigateSession = sessionId;
@@ -261,6 +271,7 @@ export function stubBrowser({ pages = [], cookies = [], storage = {} }) {
       }
       sockets.add(socket);
       const sessions = new Map();
+      const pageEnabled = new Set();
       let nextSession = 1;
       let buf = Buffer.alloc(0);
       const send = (obj) => socket.write(wsFrame(JSON.stringify(obj)));
@@ -288,6 +299,9 @@ export function stubBrowser({ pages = [], cookies = [], storage = {} }) {
             sessions.set(sid, params.targetId);
             return reply({ sessionId: sid });
           }
+          case 'Page.enable':
+            pageEnabled.add(sessionId);
+            return reply({});
           case 'Page.getFrameTree':
             return reply({ frameTree: { frame: frame(target) } });
           case 'Runtime.enable': {
@@ -344,8 +358,18 @@ export function stubBrowser({ pages = [], cookies = [], storage = {} }) {
             const landed = state.redirects[params.url] ?? state.redirect ?? params.url;
             commit(target, landed, landed.startsWith('chrome-error:') ? params.url : undefined);
             reply({ frameId: target.targetId });
-            send({ method: 'Page.frameNavigated', sessionId, params: { frame: frame(target) } });
-            send({ method: 'Page.loadEventFired', sessionId, params: {} });
+            const listeners = [...sessions.keys()].filter(
+              (sid) =>
+                sid === sessionId || (pageEnabled.has(sid) && sessions.get(sid) === target.targetId)
+            );
+            for (const sid of listeners)
+              send({
+                method: 'Page.frameNavigated',
+                sessionId: sid,
+                params: { frame: frame(target) },
+              });
+            for (const sid of listeners)
+              send({ method: 'Page.loadEventFired', sessionId: sid, params: {} });
             if (state.scripted[target.url]) commit(target, state.scripted[target.url]);
             return;
           }

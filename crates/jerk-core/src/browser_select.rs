@@ -27,9 +27,7 @@ impl Found {
     }
 
     pub fn describe(&self) -> String {
-        resolve::describe(&self.choice(), false)
-            .trim_end()
-            .to_string()
+        resolve::describe(&self.choice()).trim_end().to_string()
     }
 
     fn choice(&self) -> Choice {
