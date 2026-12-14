@@ -33,14 +33,14 @@ jobs:
       review-prompt: |
         SLICC-JERK
 
-        This repository is slicc-jerk: `jerk`, which gets, lists, creates and drops OAuth tokens by dispatching to each provider's own CLI. It ships the native binaries, `jerk.wasm`, `SHA256SUMS` and `install.sh` on the GitHub release (get.sliccy.ai/jerk serves that `install.sh`), `@ai-ecoverse/slicc-jerk` with its six platform packages, and `@ai-ecoverse/jerk-oauth` for bios and the vault. AGENTS.md and the README are the contract.
+        This repository is slicc-jerk: `jerk`, which gets, lists, creates and drops OAuth tokens by dispatching to each provider's own CLI. It ships the native binaries, `jerk.wasm`, `SHA256SUMS` and `install.sh` on the GitHub release (get.sliccy.ai/jerk serves that `install.sh`), `@ai-ecoverse/slicc-jerk` with its six platform packages, and `@ai-ecoverse/jerk-oauth` for bios and the vault. AGENTS.md and the integration tests in `test/integration/` are the contract; README.md is for people.
 
         Once this pull request passes the merge queue, semantic-release tags it and the jobs after `released` in ci.yml build, sign, attest and publish it. Review it as the last check before it ships.
 
         Look for real defects, in this order:
         1. Secrets: no token, cookie or key is printed, logged, written where another user can read it, or sent anywhere but its provider; a refusal fails closed.
-        2. Providers: the TOML in crates/jerk-core/providers.toml, config validation in crates/jerk-core/src/config.rs, and the README's lists stay in step.
-        3. Consumers: the CLI's commands, flags and output, release asset names, `SHA256SUMS`, `install.sh`, the npm packages and `@ai-ecoverse/jerk-oauth`'s API.
+        2. Providers: the TOML in crates/jerk-core/providers.toml and config validation in crates/jerk-core/src/config.rs stay in step.
+        3. Consumers: the CLI's commands, flags and output, release asset names, `SHA256SUMS`, `install.sh`, the npm packages and `@ai-ecoverse/jerk-oauth`'s API. A user-facing change (a command, option, config field, provider or install step) without its README.md update is a finding.
         4. Tests: every behaviour change has an integration test in `test/integration/` that drives the real CLI with fake CLIs on `PATH` and the stub servers, and a fix's test fails without the fix.
         5. Repo rules: no comments anywhere, no unit tests in git, and a conventional-commit title.
 
