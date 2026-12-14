@@ -35,7 +35,7 @@ jerk never signs in on its own. When there's no token, `get` exits 3 and names t
 ## How it works
 
 - **Providers** are TOML tables. The [built-in ones](#providers) cover 24 services; each says which CLI to run for `get`, `create`, `list` and `drop`, or how to run the OAuth flow itself. A provider can chain steps, such as `cf`, then `wrangler`, then jerk's own sign-in. Your own or your organisation's files add or replace providers; see [Configuring providers](#configuring-providers).
-- **Tokens stay where they are.** A CLI's token stays in that CLI's store. jerk keeps only the grants it signs in for itself, in the OS keyring. A token in the provider's environment variable (`GH_TOKEN`, …) always wins.
+- **Tokens stay where they are.** A CLI's token stays in that CLI's store. jerk keeps only what it signs in for or is handed itself (its own OAuth grants, a token a CLI prints once, a pasted key), in the OS keyring by default or a 0600 file when configured. A token in the provider's environment variable (`GH_TOKEN`, …) always wins.
 - **Tokens don't leak by accident.** jerk prints a token only to a terminal or with `--reveal`, and never in an error. See [Security](#security).
 - **Browsers.** Some sign-ins, and `jerk tab`, drive a Chromium browser over CDP. jerk finds it the same way [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp#finding-a-browser) does.
 - **MCP servers** in pi's `mcp.json`, or any MCP URL, are providers too, and [mcpcat](https://github.com/ai-ecoverse/mcpcat#sign-in) signs in through them.
