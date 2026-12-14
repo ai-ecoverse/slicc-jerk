@@ -229,11 +229,33 @@ pub(crate) fn with_sign_in_tab<T>(
 
 fn settle<'a, T>(
     interception: &mut Interception<'a>,
+    target: &str,
     wait: impl FnOnce(&mut Interception<'a>) -> Result<T, OAuthError>,
 ) -> Result<T, OAuthError> {
-    let result = wait(interception);
+    let result = wait(interception).map_err(|e| {
+        if tab_gone(interception, target) {
+            OAuthError {
+                exit: e.exit,
+                message: "the sign-in tab was closed or detached".into(),
+            }
+        } else {
+            e
+        }
+    });
     interception.begin_teardown(Instant::now() + CLEANUP);
     result
+}
+
+fn tab_gone(interception: &Interception<'_>, target: &str) -> bool {
+    let session = interception.session_id();
+    interception.events().iter().any(|event| {
+        let params = &event["params"];
+        match event["method"].as_str() {
+            Some("Target.detachedFromTarget") => params["sessionId"] == session,
+            Some("Target.targetDestroyed") => params["targetId"] == target,
+            _ => false,
+        }
+    })
 }
 
 #[cfg(target_os = "wasi")]
@@ -248,7 +270,7 @@ pub(crate) fn capture_redirect(
         let pattern = Pattern::request(redirect_pattern(redirect_uri));
         let mut interception =
             Interception::attach(cdp, target, &[pattern]).map_err(map_cdp_error)?;
-        settle(&mut interception, |interception| {
+        settle(&mut interception, target, |interception| {
             let session = interception.session_id().to_string();
             interception
                 .notify(
@@ -308,7 +330,7 @@ fn run_in_target(
 
     let mut interception =
         Interception::attach(cdp, target_id, &patterns).map_err(map_cdp_error)?;
-    settle(&mut interception, |interception| {
+    settle(&mut interception, target_id, |interception| {
         wait_in_target(
             interception,
             config,
@@ -884,15 +906,42 @@ pub(crate) fn is_blocked_error(message: &str) -> bool {
 }
 
 pub(crate) fn map_cdp_error(message: String) -> OAuthError {
+    let reason = without_queries(message.trim_end());
     if is_blocked_error(&message) {
         OAuthError {
             exit: Exit::Usage,
-            message: "sign-in blocked by browser (protected origin)".into(),
+            message: format!("sign-in blocked by browser: {reason}"),
         }
     } else {
         OAuthError {
             exit: Exit::Error,
-            message,
+            message: reason,
         }
     }
+}
+
+fn without_queries(text: &str) -> String {
+    let boundary = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>');
+    let mut out = String::with_capacity(text.len());
+    for piece in text.split_inclusive(boundary) {
+        let end = piece
+            .char_indices()
+            .last()
+            .filter(|(_, c)| boundary(*c))
+            .map_or(piece.len(), |(i, _)| i);
+        let word = &piece[..end];
+        match word.find("://") {
+            Some(at) => {
+                let rest = &word[at + 3..];
+                let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+                let host = rest.find('/').unwrap_or(rest.len());
+                let user = rest[..host].rfind('@').map_or(0, |i| i + 1);
+                out.push_str(&word[..at + 3]);
+                out.push_str(&rest[user..]);
+            }
+            None => out.push_str(word),
+        }
+        out.push_str(&piece[end..]);
+    }
+    out
 }

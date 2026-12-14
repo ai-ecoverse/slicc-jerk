@@ -25,7 +25,13 @@ export function createdTargets(log) {
     .map((msg) => msg.params);
 }
 
-export function stubCdp({ paused = [], navigated = () => [], pausedAfter = 0, silent = false }) {
+export function stubCdp({
+  paused = [],
+  navigated = () => [],
+  pausedAfter = 0,
+  silent = false,
+  refuse = () => null,
+}) {
   return new Promise((resolve, reject) => {
     const sockets = new Set();
     const lines = [];
@@ -86,7 +92,10 @@ export function stubCdp({ paused = [], navigated = () => [], pausedAfter = 0, si
           const id = msg.id;
           const method = msg.method;
           const sessionId = msg.sessionId;
-          if (method === 'Target.createTarget') {
+          const refusal = refuse(msg);
+          if (refusal) {
+            send({ id, error: { code: -32000, message: refusal }, sessionId });
+          } else if (method === 'Target.createTarget') {
             send({ id, result: { targetId: 'T1' } });
           } else if (method === 'Target.getTargetInfo') {
             send({
