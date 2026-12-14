@@ -25,7 +25,7 @@ export function createdTargets(log) {
     .map((msg) => msg.params);
 }
 
-export function stubCdp({ paused = [], navigated = () => [], pausedAfter = 0 }) {
+export function stubCdp({ paused = [], navigated = () => [], pausedAfter = 0, silent = false }) {
   return new Promise((resolve, reject) => {
     const sockets = new Set();
     const lines = [];
@@ -44,6 +44,7 @@ export function stubCdp({ paused = [], navigated = () => [], pausedAfter = 0 }) 
       let nextSession = 1;
       let navigateSession = null;
       let buf = Buffer.alloc(0);
+      let muted = false;
       const send = (obj) => {
         log(`<< ${JSON.stringify(obj)}`);
         socket.write(wsFrame(JSON.stringify(obj)));
@@ -81,6 +82,7 @@ export function stubCdp({ paused = [], navigated = () => [], pausedAfter = 0 }) 
             continue;
           }
           log(`>> ${JSON.stringify(msg)}`);
+          if (muted) continue;
           const id = msg.id;
           const method = msg.method;
           const sessionId = msg.sessionId;
@@ -117,7 +119,8 @@ export function stubCdp({ paused = [], navigated = () => [], pausedAfter = 0 }) 
           } else if (method === 'Page.navigate') {
             send({ id, result: { frameId: 'F1' }, sessionId });
             navigateSession = sessionId;
-            setTimeout(() => onPaused(navigateSession, msg.params.url), 20);
+            muted = silent;
+            if (!silent) setTimeout(() => onPaused(navigateSession, msg.params.url), 20);
           } else if (
             method === 'Fetch.failRequest' ||
             method === 'Fetch.continueRequest' ||

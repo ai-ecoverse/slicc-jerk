@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+const CLEANUP: Duration = Duration::from_secs(5);
+
 struct Captured {
     value: String,
     fields: BTreeMap<String, String>,
@@ -219,7 +221,18 @@ pub(crate) fn with_sign_in_tab<T>(
         message: "Target.createTarget returned no targetId".into(),
     })?;
     let result = run(cdp, id);
+    cdp.begin_teardown(Instant::now() + CLEANUP);
     let _ = cdp.call("Target.closeTarget", json!({ "targetId": id }), None);
+    cdp.retire_private_sessions(Instant::now() + CLEANUP);
+    result
+}
+
+fn settle<'a, T>(
+    interception: &mut Interception<'a>,
+    wait: impl FnOnce(&mut Interception<'a>) -> Result<T, OAuthError>,
+) -> Result<T, OAuthError> {
+    let result = wait(interception);
+    interception.begin_teardown(Instant::now() + CLEANUP);
     result
 }
 
@@ -235,36 +248,38 @@ pub(crate) fn capture_redirect(
         let pattern = Pattern::request(redirect_pattern(redirect_uri));
         let mut interception =
             Interception::attach(cdp, target, &[pattern]).map_err(map_cdp_error)?;
-        let session = interception.session_id().to_string();
-        interception
-            .notify(
-                "Page.navigate",
-                json!({ "url": authorize_url }),
-                Some(&session),
-            )
-            .map_err(map_cdp_error)?;
-        let _ = writeln!(err, "jerk: sign-in opened in browser");
-        let deadline = Instant::now() + timeout;
-        loop {
-            let paused = interception
-                .next(remaining_timeout(deadline)?)
-                .map_err(map_cdp_error)?
-                .ok_or_else(timeout_err)?;
-            let url = zeroize::Zeroizing::new(paused.full_url());
-            if !paused.is_response()
-                && paused.method == "GET"
-                && !url.contains(['\r', '\n'])
-                && capture::verify_redirect_uri(&url, redirect_uri, None).is_ok()
-            {
-                interception
-                    .decide(&paused, &Decision::Fulfill(Fulfill::signed_in()))
-                    .map_err(map_cdp_error)?;
-                return Ok(url);
-            }
+        settle(&mut interception, |interception| {
+            let session = interception.session_id().to_string();
             interception
-                .decide(&paused, &Decision::Fail(fetch::ErrorReason::Aborted))
+                .notify(
+                    "Page.navigate",
+                    json!({ "url": authorize_url }),
+                    Some(&session),
+                )
                 .map_err(map_cdp_error)?;
-        }
+            let _ = writeln!(err, "jerk: sign-in opened in browser");
+            let deadline = Instant::now() + timeout;
+            loop {
+                let paused = interception
+                    .next(remaining_timeout(deadline)?)
+                    .map_err(map_cdp_error)?
+                    .ok_or_else(timeout_err)?;
+                let url = zeroize::Zeroizing::new(paused.full_url());
+                if !paused.is_response()
+                    && paused.method == "GET"
+                    && !url.contains(['\r', '\n'])
+                    && capture::verify_redirect_uri(&url, redirect_uri, None).is_ok()
+                {
+                    interception
+                        .decide(&paused, &Decision::Fulfill(Fulfill::signed_in()))
+                        .map_err(map_cdp_error)?;
+                    return Ok(url);
+                }
+                interception
+                    .decide(&paused, &Decision::Fail(fetch::ErrorReason::Aborted))
+                    .map_err(map_cdp_error)?;
+            }
+        })
     })
 }
 
@@ -293,7 +308,26 @@ fn run_in_target(
 
     let mut interception =
         Interception::attach(cdp, target_id, &patterns).map_err(map_cdp_error)?;
+    settle(&mut interception, |interception| {
+        wait_in_target(
+            interception,
+            config,
+            authorize_url,
+            timeout_ms,
+            err,
+            cors_origins,
+        )
+    })
+}
 
+fn wait_in_target(
+    interception: &mut Interception<'_>,
+    config: &OAuthConfig,
+    authorize_url: &str,
+    timeout_ms: u64,
+    err: &mut dyn Write,
+    cors_origins: &[String],
+) -> Result<Captured, OAuthError> {
     let session = interception.session_id().to_string();
     interception
         .call("Page.enable", json!({}), Some(&session))
@@ -346,7 +380,7 @@ fn run_in_target(
             let events = interception.events();
             if let Some(value) = (seen..events.len()).find_map(|i| {
                 navigation_callback(
-                    &interception,
+                    interception,
                     &events[from..=i],
                     config.capture.at == CaptureAt::Navigation,
                     failed_get,
@@ -402,7 +436,7 @@ fn run_in_target(
         }
         if config.capture.at == CaptureAt::Network {
             if let Some(value) = try_capture_network(&paused, config) {
-                if let Some(fields) = capture_fields(&mut interception, &paused, config) {
+                if let Some(fields) = capture_fields(interception, &paused, config) {
                     interception
                         .decide(&paused, &Decision::default())
                         .map_err(map_cdp_error)?;

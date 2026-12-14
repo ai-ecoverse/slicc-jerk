@@ -54,6 +54,16 @@ pub fn open_cdp(found: &crate::browser_select::Found) -> Result<cdp_client::cdp:
     crate::browser_select::connect_with(found, &|start| cdp_client::cdp::open(start, None))
 }
 
+fn open_sign_in(found: &crate::browser_select::Found) -> Result<cdp_client::cdp::Cdp, String> {
+    crate::browser_select::connect_with(found, &|start| {
+        let url = cdp_client::cdp::resolve_websocket(start, None)?;
+        Ok(cdp_client::cdp::Cdp::from_transport_with(
+            Box::new(cdp_client::net::ws_connect(&url)?),
+            cdp_client::net::ReceiveBudget::default(),
+        ))
+    })
+}
+
 pub struct CdpOpener<'a> {
     pub flag: Option<&'a str>,
     pub seven_origin: Option<&'a str>,
@@ -84,7 +94,7 @@ impl crate::oauth::CdpOpener for crate::browser_select::Found {
             });
         }
         let _ = writeln!(err, "{}", self.describe());
-        let cdp = open_cdp(self).map_err(|message| crate::oauth::OAuthError {
+        let cdp = open_sign_in(self).map_err(|message| crate::oauth::OAuthError {
             exit: crate::exit::Exit::Unavailable,
             message: message.trim_end().to_string(),
         })?;
