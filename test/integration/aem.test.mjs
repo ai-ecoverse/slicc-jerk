@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+import { stubCdp } from './cdp-stub.mjs';
 import { sandbox } from './helpers.mjs';
+import { ack, pages, TOKEN } from './sign-in-pages.mjs';
 
 const KEY =
   'eyJhbGciOiJub25lIn0.eyJqdGkiOiJ0ZXN0LWp0aS0xIiwiZXhwIjo5OTk5OTk5OTk5LCJzdWIiOiJvcmcvc2l0ZSJ9.';
@@ -165,3 +167,68 @@ test('aem tokens reach both admin.hlx.page and api.aem.live through the fnox pro
     );
   }
 });
+
+function relay(sb, cdp) {
+  sb.script(
+    'slicc',
+    `if (args.join(' ') === 'tray --json') console.log(JSON.stringify([{mode:'cdp', state:'connected', cdp:{port:${new URL(cdp.wsUrl).port}}}]));`
+  );
+}
+
+for (const [name, status] of [
+  ['an error page', 401],
+  ["the browser's own error page", 503],
+]) {
+  test(`oauth create stops at once when the sign-in tab ends on ${name}`, {
+    timeout: 30000,
+  }, async () => {
+    const sb = sandbox();
+    let state;
+    const cdp = await stubCdp({
+      navigated: (authorize) => {
+        state = new URL(authorize).searchParams.get('state');
+        return pages[name](authorize);
+      },
+    });
+    after(() => cdp.close());
+    relay(sb, cdp);
+    const env = { SLICC_JERK_STORE: 'file', SLICC_CDP_URL: cdp.wsUrl };
+    const started = Date.now();
+    const res = await sb.jerkAsync(['aem', 'create', '-p', 'org=acme', '-p', 'site=www'], env);
+    assert.ok(Date.now() - started < 20000);
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /callback via CDP/);
+    assert.match(
+      res.stderr,
+      new RegExp(`\\njerk: aem: the sign-in page on admin\\.hlx\\.page answered HTTP ${status}\\n$`)
+    );
+    assert.ok(state);
+    assert.doesNotMatch(res.stdout + res.stderr, new RegExp(`${state}|/login/acme|redirect_uri`));
+    assert.match(cdp.log(), /Target\.closeTarget/);
+    const got = sb.jerk(['aem', 'get', '-p', 'org=acme', '-p', 'site=www'], env);
+    assert.equal(got.status, 3, got.stderr);
+  });
+}
+
+for (const name of [
+  'a redirect chain',
+  'a subresource 404',
+  'an identity provider 401',
+  'a challenge 403',
+  'an error page that navigates on',
+]) {
+  test(`oauth create keeps waiting through ${name} and takes the callback`, async () => {
+    const sb = sandbox();
+    const cdp = await stubCdp({ navigated: pages[name], paused: ack, pausedAfter: 3000 });
+    after(() => cdp.close());
+    relay(sb, cdp);
+    const env = { SLICC_JERK_STORE: 'file', SLICC_CDP_URL: cdp.wsUrl };
+    const res = await sb.jerkAsync(['aem', 'create', '-p', 'org=acme', '-p', 'site=www'], env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, 'aem: signed in\n');
+    assert.doesNotMatch(res.stderr, /answered HTTP/);
+    const got = sb.jerk(['aem', 'get', '--reveal', '-p', 'org=acme', '-p', 'site=www'], env);
+    assert.equal(got.status, 0, got.stderr);
+    assert.equal(got.stdout, `${TOKEN}\n`);
+  });
+}

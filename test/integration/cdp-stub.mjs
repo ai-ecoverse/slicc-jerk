@@ -25,7 +25,7 @@ export function createdTargets(log) {
     .map((msg) => msg.params);
 }
 
-export function stubCdp({ paused = [], navigated = () => [] }) {
+export function stubCdp({ paused = [], navigated = () => [], pausedAfter = 0 }) {
   return new Promise((resolve, reject) => {
     const sockets = new Set();
     const lines = [];
@@ -51,13 +51,21 @@ export function stubCdp({ paused = [], navigated = () => [] }) {
       const onPaused = (sessionId, url) => {
         for (const event of navigated(url, sessionId)) send({ sessionId, ...event });
         const events = typeof paused === 'function' ? paused(url) : paused;
-        events.forEach((params, i) => {
-          send({
-            method: 'Fetch.requestPaused',
-            sessionId,
-            params: { requestId: `REQ${i + 1}`, frameId: 'F1', networkId: `N${i + 1}`, ...params },
+        const pause = () =>
+          events.forEach((params, i) => {
+            send({
+              method: 'Fetch.requestPaused',
+              sessionId,
+              params: {
+                requestId: `REQ${i + 1}`,
+                frameId: 'F1',
+                networkId: `N${i + 1}`,
+                ...params,
+              },
+            });
           });
-        });
+        if (pausedAfter) setTimeout(pause, pausedAfter);
+        else pause();
       };
       socket.on('data', (chunk) => {
         buf = Buffer.concat([buf, chunk]);

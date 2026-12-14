@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createdTargets, stubCdp } from './cdp-stub.mjs';
 import { sandbox, wasm } from './helpers.mjs';
 import { callback, fake, placeholder, refresh, seven } from './kernel-oauth-harness.mjs';
+import { ack, pages } from './sign-in-pages.mjs';
 
 const skip = !existsSync(wasm) && 'run npm run build:wasm first';
 
@@ -98,6 +99,35 @@ for (const provider of ['aem', 'linkedin']) {
     });
   }
 }
+
+test('kernel aem create stops at once when the sign-in tab ends on an error page', {
+  skip,
+  timeout: 30000,
+}, async () => {
+  const browser = await stubCdp({
+    navigated: pages['an error page'],
+    paused: ack,
+    pausedAfter: 15000,
+  });
+  const { kernel, run, seals } = await seven('intercept', { provider: 'aem', browser });
+  try {
+    const started = Date.now();
+    const res = await run('create', '-p', 'org=fake-org', '-p', 'site=fake-site');
+    assert.ok(Date.now() - started < 12000);
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /callback via CDP/);
+    assert.match(
+      res.stderr,
+      /\njerk: aem: the sign-in page on admin\.hlx\.page answered HTTP 401\n$/
+    );
+    assert.doesNotMatch(res.stderr, /fake-org|redirect_uri|state=/);
+    assert.match(browser.log(), /Target\.closeTarget/);
+    assert.equal(seals.length, 0);
+  } finally {
+    kernel.terminate();
+    await browser.close();
+  }
+});
 
 for (const [provider, name] of [
   ['gcloud', 'CLOUDSDK_AUTH_ACCESS_TOKEN'],

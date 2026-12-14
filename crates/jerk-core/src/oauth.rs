@@ -9,6 +9,7 @@ pub mod http_client;
 pub mod intercept;
 #[cfg(target_os = "wasi")]
 pub mod kernel_http;
+pub(crate) mod sign_in_page;
 
 use crate::browser::Browser;
 use crate::exit::Exit;
