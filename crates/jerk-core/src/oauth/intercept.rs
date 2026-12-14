@@ -921,27 +921,31 @@ pub(crate) fn map_cdp_error(message: String) -> OAuthError {
 }
 
 fn without_queries(text: &str) -> String {
-    let boundary = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>');
     let mut out = String::with_capacity(text.len());
-    for piece in text.split_inclusive(boundary) {
-        let end = piece
-            .char_indices()
-            .last()
-            .filter(|(_, c)| boundary(*c))
-            .map_or(piece.len(), |(i, _)| i);
-        let word = &piece[..end];
-        match word.find("://") {
-            Some(at) => {
-                let rest = &word[at + 3..];
-                let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
-                let host = rest.find('/').unwrap_or(rest.len());
-                let user = rest[..host].rfind('@').map_or(0, |i| i + 1);
-                out.push_str(&word[..at + 3]);
-                out.push_str(&rest[user..]);
-            }
-            None => out.push_str(word),
-        }
-        out.push_str(&piece[end..]);
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let word = piece.trim_end_matches(char::is_whitespace);
+        out.push_str(&without_query(word));
+        out.push_str(&piece[word.len()..]);
     }
+    out
+}
+
+fn without_query(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    let mut rest = word;
+    while let Some(at) = rest.find("://") {
+        out.push_str(&rest[..at + 3]);
+        let tail = &rest[at + 3..];
+        let host = tail.find(['/', '?', '#']).unwrap_or(tail.len());
+        let tail = &tail[tail[..host].rfind('@').map_or(0, |i| i + 1)..];
+        if let Some(query) = tail.find(['?', '#']) {
+            let kept = tail.trim_end_matches(['"', '\'', '>', ')', ']']).len();
+            out.push_str(&tail[..query]);
+            out.push_str(&tail[kept.max(query)..]);
+            return out;
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
     out
 }

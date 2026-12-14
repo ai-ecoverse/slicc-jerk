@@ -72,6 +72,18 @@ test('a browser error names its URLs without query, fragment or credentials', as
   assert.doesNotMatch(res.stderr, /FAKE-/);
 });
 
+test('a browser error keeps a URL query hidden past an apostrophe', async () => {
+  const res = await create({
+    refuse: (msg) =>
+      msg.method === 'Target.createTarget'
+        ? `${refused}: https://idp.example.test/a?label=O'Brien&state=FAKE-state 'https://c.example.test/d?code=FAKE-code'`
+        : null,
+  });
+  assert.equal(res.status, 1, res.stderr);
+  assert.match(res.stderr, /: https:\/\/idp\.example\.test\/a 'https:\/\/c\.example\.test\/d'\n$/);
+  assert.doesNotMatch(res.stderr, /FAKE-|Brien/);
+});
+
 test('a kernel sign-in tab closed in the browser is reported as closed', { skip }, async () => {
   const browser = await stubCdp({ navigated: closed });
   const { kernel, run, seals } = await seven('intercept', { config: provider, browser });
