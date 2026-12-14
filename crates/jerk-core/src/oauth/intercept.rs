@@ -1,4 +1,5 @@
 use crate::exit::Exit;
+use crate::oauth::sign_in_page::SignInPage;
 use crate::oauth::{self, OAuthError, Token};
 use cdp_client::cdp::Cdp;
 use cdp_client::fetch::{self, Decision, Fulfill, Interception, Overrides, Pattern};
@@ -317,15 +318,14 @@ fn run_in_target(
                 url.host_str()
                     .is_some_and(jerk_oauth::config::is_loopback_host)
             });
-    if failed_get {
-        interception
-            .call(
-                "Network.enable",
-                json!({"maxPostDataSize": 0}),
-                Some(&session),
-            )
-            .map_err(map_cdp_error)?;
-    }
+    interception
+        .call(
+            "Network.enable",
+            json!({"maxPostDataSize": 0}),
+            Some(&session),
+        )
+        .map_err(map_cdp_error)?;
+    let mut page = SignInPage::new(authorize_url);
     let from = interception.events().len();
     let _ = writeln!(err, "jerk: sign-in opened in browser");
 
@@ -359,8 +359,25 @@ fn run_in_target(
                     fields: BTreeMap::new(),
                 });
             }
+            let now = Instant::now();
+            let guard = interception.guard();
+            for event in &events[seen..] {
+                page.observe(event, &session, now, |url, origin| {
+                    guard.error_document(url, origin)
+                });
+            }
             seen = events.len();
-            if !interception.pump(deadline).map_err(map_cdp_error)? {
+            if let Some(message) = page.failure(now) {
+                return Err(OAuthError {
+                    exit: Exit::Error,
+                    message,
+                });
+            }
+            if !interception
+                .pump(page.wake(deadline))
+                .map_err(map_cdp_error)?
+                && Instant::now() >= deadline
+            {
                 return Err(timeout_err());
             }
             continue;
