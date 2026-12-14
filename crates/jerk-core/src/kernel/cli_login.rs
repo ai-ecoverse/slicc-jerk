@@ -94,7 +94,11 @@ pub fn create(entry: &Entry, args: &[String], ctx: &Ctx<'_>, io: &mut Io<'_>) ->
     match result {
         Ok(outcome) => finish(outcome, cli, false, io),
         Err(e) => {
-            let _ = writeln!(io.err, "jerk: could not complete the {cli} browser sign-in");
+            let _ = writeln!(
+                io.err,
+                "jerk: could not complete the {cli} browser sign-in: {}",
+                e.message
+            );
             e.exit
         }
     }
