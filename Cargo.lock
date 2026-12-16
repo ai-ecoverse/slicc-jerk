@@ -206,7 +206,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -779,7 +779,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -963,9 +963,9 @@ dependencies = [
 
 [[package]]
 name = "slicc-cdp-client"
-version = "2.15.10"
+version = "2.15.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b5d7ad5d961fc2cd48db9cbbe35e6d52cbba8dcb8891f0cecae06d48b031287"
+checksum = "b839207a339f91b214d8c10e6f406e9f48857fec86c1712e4029a26a116c1b04"
 dependencies = [
  "libc",
  "native-tls",
@@ -1037,7 +1037,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
