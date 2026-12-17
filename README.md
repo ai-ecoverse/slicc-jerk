@@ -186,8 +186,6 @@ Browser sign-ins, `jerk tab` and `jerk intercept` find a Chromium with remote de
 
 The npm package also carries `jerk.wasm`, which seven runs as a [slicc-kernel](https://github.com/ai-ecoverse/slicc-kernel) command. There, tokens go straight into the [vault](https://github.com/ai-ecoverse/slicc-vault): `get` prints only a placeholder, even with `--reveal`, and the vault refreshes the token. OAuth sign-ins run in seven's browser; MCP sign-ins happen in Settings › MCP servers. Sign-ins that need a real CLI run on your machine, through the [slicc CLI](https://github.com/ai-ecoverse/slicc-cli)'s link. `lease` and `sync` aren't available in seven.
 
-A host that seven routes through a linked slicc CLI gets no token yet: requests answer 403 `exit-link`. Under Settings › Network, send such hosts (for AEM, `api.aem.live` and `admin.hlx.page`) through "this computer".
-
 ## Security
 
 - jerk prints a token only to a terminal or with `--reveal`, and never logs one or puts it in an error.
