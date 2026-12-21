@@ -48,7 +48,7 @@
     "@ai-ecoverse/slicc-kernel": "1.205.11",
     "@ai-ecoverse/slicc-shared-web": "3.17.0",
     "@biomejs/biome": "2.6.11",
-    "lefthook": "2.3.2",
+    "lefthook": "2.3.3",
     "semantic-release": "26.0.2"
   }
 }
