@@ -206,7 +206,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -779,7 +779,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -950,9 +950,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slicc-browsers"
-version = "1.83.4"
+version = "1.83.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7217c5cfe659db2aa5ce1efd0648d1b1d9fe95cd0a2bd692d65619d50a469d53"
+checksum = "25c2add3bc5b7c06dc4da1e0526f17c1680b7db476761d9416084be8ff7c04ac"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -963,9 +963,9 @@ dependencies = [
 
 [[package]]
 name = "slicc-cdp-client"
-version = "2.17.4"
+version = "2.17.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3417088473ab4de273d465bb72a4786ecb520452ec1b57e8a4e08f5808bba2a6"
+checksum = "e4dbc56e47f9a16e62f4aff2434034e8c099d2d2852add3d009b0f6a32867952"
 dependencies = [
  "libc",
  "native-tls",
@@ -1026,7 +1026,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
