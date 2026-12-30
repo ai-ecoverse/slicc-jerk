@@ -1,5 +1,7 @@
 # slicc-jerk
 
+![Sliccy, a felt ice-cream cone in a paper hat, draws gold coins from a soda fountain](https://raw.githubusercontent.com/ai-ecoverse/slicc-jerk/main/docs/hero.webp)
+
 `jerk` gets, lists, creates and drops OAuth tokens on macOS, Linux and Windows, and inside [SLICC 7](https://www.sliccy.ai/7/) ("seven"). Most services already ship a CLI that knows how to sign you in, so jerk asks that CLI (`gh`, `npm`, `wrangler`, `aio`, …) for its token, or runs the OAuth flow itself when there is no CLI. Scripts, skills and agents get one command and one set of exit codes for all of them. Adding a provider is configuration, not code.
 
 The name is the ice-cream kind: a soda jerk serves you what you asked for.
